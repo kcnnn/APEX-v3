@@ -76,9 +76,12 @@ export const waterSubjects = [...tasks.map(task => task.label), ...waterFixtureS
 export const waterPhotoAreas = ['', 'Under-sink cabinet', 'Separate cabinet'];
 
 export function waterNarrationArea(text) {
-    if (/\b(?:under(?:neath)?|beneath|below)[ -](?:(?:the|this|bathroom) )*(?:sink|vanity)\b/i.test(text)) return 'Under-sink cabinet';
+    if (/\b(?:under(?:neath)?|beneath|below)[ -](?:(?:the|this) )?(?:(?:hall|primary|master|guest|upstairs|downstairs) )?(?:(?:bathroom|kitchen) )?(?:sink|vanity)\b/i.test(text)) return 'Under-sink cabinet';
     if (/\b(?:(?:linen|medicine|storage|wall(?:-mounted)?|separate|standalone|freestanding) (?:cabinet|cupboard)|(?:cabinet|cupboard) (?:over|above) the toilet|(?:cabinet|cupboard) without a sink)\b/i.test(text)) {
         return 'Separate cabinet';
+    }
+    if (/\b(?:vanity supply[ -](?:lines?|hoses?)|supply[ -](?:lines?|hoses?) (?:in|inside|to|for) (?:the |this )?vanity)\b/i.test(text)) {
+        return 'Under-sink cabinet';
     }
     return '';
 }
@@ -117,7 +120,7 @@ wall-present: include when any part of an interior wall, drywall or sheetrock is
 texture: only a sharp close-up showing surface texture or a visibly smooth wall finish. Use subject "Wall texture" and framing "detail". A wall in an overview qualifies for wall-present only.
 cabinet-present, baseboard-present, casing-present, wall-present: return whenever the respective feature is identifiable, even in an overview. A sink alone does not establish cabinetry. When the intended shot is baseboard, casing, or moisture, inspect the relevant tool and trim or display closely. Never require an exact dimension or copy a number from the notes. Report a verified measurement or readable meter both as a subject and with its evidence tag. Use a general subject or leave it blank if the evidence is insufficient. Check for every type of evidence visible in the photo, even if no capture purpose or related note is provided. Use the expected subject, provisional label, and notes to understand the intended shot. When the image clearly shows a different component, return that visible subject and its evidence. A provisional Overview caption by itself does not establish an intended room-wide shot. In a bathroom, label a cabinet with a countertop and sink as Vanity. If the photo shows the plumbing compartment beneath that sink, set waterArea to "Under-sink cabinet". A drawer box, slide or hinge close-up does not establish a separate cabinet or an under-sink location. Keep the intended parent for hardware details. In bathrooms these belong to the vanity unless the inspector identifies different cabinetry or a wider view clearly shows a separate cabinet without a sink. Only then use "Separate cabinet". Never infer a storage cabinet from the absence of a sink in a tight crop. Keep under-sink cabinetry outside bathrooms labeled Cabinet. A sink basin and faucet as the dominant subject is still Sink. Use an empty waterArea when the compartment or separate cabinet is uncertain. Return an empty array for waterEvidence if no tag applies.`;
 
-const sourceMentioned = /\b(?:supply (?:line|hose)|shut[ -]?off valve|under[ -]?(?:the )?sink leak|leak(?:ing)? (?:under|beneath) (?:the )?sink)\b/i;
+const sourceMentioned = /\b(?:supply[ -](?:lines?|hoses?)|shut[ -]?off valves?|under[ -]?(?:the )?sink leak|leak(?:ing)? (?:under|beneath) (?:the )?sink)\b/i;
 
 export function waterNarrationSubject(text) {
     if (/\b(?:overviews?|wide (?:shots?|views?)|overall (?:shots?|views?))\b/i.test(text)) return 'Overview';

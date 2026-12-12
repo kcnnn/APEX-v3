@@ -6,6 +6,18 @@ import { narratedCabinet, waterNarrationCue, waterPhotoIntent, waterRoomPhotoLab
 const frames = (...times) => times.map((at, batch) => ({ at, batch, target: 'bathroom' }));
 const room = { label: 'Bathroom' };
 
+test('spoken supply-line details retain the sink location, including plural and named-room descriptions', () => {
+    for (const phrase of [
+        'This is the supply line in the vanity under the sink.',
+        'Here are both supply lines underneath the hall bathroom sink.',
+        'The vanity supply hoses.', 'These are the supply lines inside the vanity.'
+    ]) {
+        assert.equal(waterNarrationCue(phrase), 'Supply line · Under-sink cabinet');
+    }
+    assert.equal(waterNarrationCue('The toilet supply line.'), 'Supply line');
+    assert.equal(waterNarrationCue('The bathroom supply lines.'), 'Supply line');
+});
+
 test('word offsets distinguish unpunctuated subjects and repeated overviews from a single audio segment', () => {
     const descriptions = [
         [1, 'Taking overview pictures now,'],

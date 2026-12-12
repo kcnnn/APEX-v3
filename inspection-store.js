@@ -240,6 +240,63 @@ function readInspectionRecord() {
     }
 }
 
+// Read the location from the individual shot before comparing it to its
+// neighbors. A supply line alone could also belong to a toilet or appliance.
+function supplyLineShot(photo, record) {
+    const section = photo.fieldCaptureShot;
+    if (!section || section === 'auto' || photo.guidedLabelEdited || photo.fieldLocationEdited ||
+        photo.fieldCaptureRetakeOf || (photo.fieldCaptureTask && photo.fieldCaptureTask !== 'water-supply-line')) return;
+    const match = /^(.*?) · (?:(Vanity|Cabinet) · Under sink · )?Supply line$/i.exec(photo.guidedLabel || photo.label);
+    if (!match) return;
+    const review = record.notes?.['fieldPhotoReview:' + photo.revision];
+    const check = review?.subjectId === section ? review : undefined;
+    if (photo.qualityWarning || check?.failed || check?.issue || check?.waterArea === 'Separate cabinet' ||
+        (check?.waterSubject && check.waterSubject !== 'Supply line')) return;
+    const note = record.observations[photo.fieldCaptureNoteId];
+    const words = note?.details || check?.context || '';
+    if (photo.fieldCaptureCabinet === 'Separate cabinet' ||
+        /\b(?:toilet|bidet|tub|shower|dishwasher|washer|refrigerator|fridge|ice maker|water heater|separate cabinet|not (?:under|in|inside))\b/i.test(words)) return;
+    const room = match[1];
+    const cabinet = /\bbathroom\b/i.test(room) ? 'Vanity' : 'Cabinet';
+    const location = [room, cabinet, 'Under sink'].join(' · ');
+    const full = location + ' · Supply line';
+    // The original narration caption can be more precise than a later
+    // visual label. A reminder shot may only have the linked words.
+    const underSink = !!match[2] || photo.label === full || photo.label === location ||
+        check?.waterArea === 'Under-sink cabinet' ||
+        /\b(?:under(?:neath)?|beneath|below)[ -](?:(?:the|this|hall|primary|master|guest|upstairs|downstairs|bathroom|kitchen) )*(?:sink|vanity)\b/i.test(words);
+    return { photo, section, group: photo.fieldWaterCaptureGroup, at: Date.parse(photo.capturedAt), full, underSink };
+}
+
+function readCaptionedRecord() {
+    const record = readInspectionRecord();
+    // The shutter can come just before or after the spoken description.
+    // Project captions only on the display copy. A later check, edit or
+    // deletion can change the result, and an inherited label can never
+    // become an independent source on the next save or backup.
+    const shots = Object.values(record.photos).map(photo => supplyLineShot(photo, record));
+    if (!shots.some(shot => shot?.underSink)) return record;
+    function fillLocations(ordered) {
+        let source;
+        for (const shot of ordered) {
+            if (shot?.underSink) shot.photo.guidedLabel = shot.full;
+            // File imports have a save time, but no live camera session.
+            if (!shot?.group || !Number.isFinite(shot.at)) {
+                source = undefined;
+                continue;
+            }
+            if (shot.underSink) source = shot;
+            else if (source && shot.section === source.section && shot.group === source.group &&
+                shot.full === source.full && Math.abs(shot.at - source.at) <= 8000) {
+                shot.photo.guidedLabel = source.full;
+            } else source = undefined;
+        }
+    }
+    fillLocations(shots);
+    fillLocations(shots.reverse());
+    return record;
+}
+
 function writeInspectionRecord(record) {
     record.updatedAt = new Date().toISOString();
     try { localStorage.setItem(INSPECTION_STORE_KEY, JSON.stringify(record)); }
@@ -286,7 +343,8 @@ window.InspectionStore = {
     startNew() {
         writeInspectionRecord({ startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {} });
     },
-    get: readInspectionRecord,
+    get: readCaptionedRecord,
+    getForBackup: readInspectionRecord,
     normalizePhotoIssue,
     // A retake has a new revision. AI and device blur checks use different
     // wording for the same problem, so one decision covers both.
@@ -297,7 +355,7 @@ window.InspectionStore = {
     cleanFieldTranscript,
     getForReport() {
         // Omit unconfirmed speech and original, unfiltered text from the report copy.
-        const record = readInspectionRecord();
+        const record = readCaptionedRecord();
         delete record.notes.fieldDraft;
         for (const [id, note] of Object.entries(record.observations)) {
             if (!note.details && (note.audioNeedsReview || note.originalDictation)) delete record.observations[id];

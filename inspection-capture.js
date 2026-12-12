@@ -1,7 +1,7 @@
 import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=6';
 import { recordingSegments, matchNarration } from './inspection-narration.js?v=2';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
-import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=16';
+import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=17';
 import { downspoutMaterialRecorded, downspoutPaintRecorded, elevationEdgeImages } from './inspection-downspout-evidence.js';
 import { preparePhoto } from './photo-import.js';
 import { cameraPhotoWarning } from './inspection-photo-quality.js';
@@ -1358,7 +1358,7 @@ async function selectShot(item, original, followup) {
             stopCamera();
             ui.captureStatus.textContent = 'Camera interrupted. Open the camera to continue.';
         };
-        if (session.loss === 'water') waterCaptureGroup = crypto.randomUUID();
+        if (session.loss === 'water' || item.room || item.pendingLocation) waterCaptureGroup = crypto.randomUUID();
         ui.preview.srcObject = stream;
         renderCamera();
     } catch {

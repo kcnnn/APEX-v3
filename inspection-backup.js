@@ -74,7 +74,7 @@ export function validateBackup(bundle) {
 }
 export async function createBackup() {
     await InspectionStore.flush();
-    const record=InspectionStore.get(), snapshot=JSON.stringify(record), assets={};
+    const record=InspectionStore.getForBackup(), snapshot=JSON.stringify(record), assets={};
     for(const photo of photosIn(record)) if(photo.originalKey && !Object.hasOwn(assets,photo.originalKey)) {
         const data=await InspectionStore.readStoredAsset(photo.originalKey);
         if(typeof data!=='string' || !imagePattern.test(data)) throw new Error(`Original unavailable for “${photo.label}”. Re-upload it before making a full backup.`);
@@ -87,7 +87,7 @@ export async function createBackup() {
         if (!audioPattern.test(data)) throw new Error('A voice recording uses an unsupported format.');
         assets[note.audioKey] = { data, sha256: await hash(data) };
     }
-    if(snapshot!==JSON.stringify(InspectionStore.get())) throw new Error('The inspection changed during backup. Finish editing and try again.');
+    if(snapshot!==JSON.stringify(InspectionStore.getForBackup())) throw new Error('The inspection changed during backup. Finish editing and try again.');
     // Recovery archives belong to this device; do not export a dangling reference.
     delete record.restoreRecoveryKey;
     return {format:'apex-inspection-backup',version:1,createdAt:new Date().toISOString(),record,assets};
@@ -95,7 +95,7 @@ export async function createBackup() {
 export async function restoreBackup(bundle) {
     validateBackup(bundle);
     if(InspectionStore.isSaving()) throw new Error('Wait for photo saving to finish.');
-    const expected=JSON.stringify(InspectionStore.get());
+    const expected=JSON.stringify(InspectionStore.getForBackup());
     const record=structuredClone(bundle.record), newId=crypto.randomUUID(), assets=[], mapping=new Map();
     for(const photo of photosIn(record)) if(photo.originalKey) {
         const oldKey=photo.originalKey;
