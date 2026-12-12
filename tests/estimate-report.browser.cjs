@@ -102,12 +102,14 @@ const { chromium } = require('playwright');
         await page.route('https://api.openai.com/v1/responses', route => {
             const request = route.request().postDataJSON();
             assert.match(request.instructions, /first-person voice/);
+            assert.match(request.instructions, /English/);
             const entries = JSON.parse(request.input[0].content);
             const items = entries.map(entry => ({
                 id: entry.id,
                 text: entry.source === 'Reported by the insured' ? 'The insured reported water under the sink.'
                     : entry.location === 'Bathroom' ? 'I observed staining under the bathroom sink.'
                     : entry.area === 'Bedroom' ? 'I observed water damage to the carpet.'
+                    : entry.details?.startsWith('Downspout is plastic') ? 'I observed 嗯 a plastic downspout and a dent on the door.'
                     : entry.details?.includes('Replace 16') ? 'I need to replace 60 square feet of gutter.'
                     : 'The inspector noted this finding.'
             }));
@@ -127,6 +129,8 @@ const { chromium } = require('playwright');
         assert.match(await summary.innerText(), /No water damage to the carpet/);
         assert.doesNotMatch(await summary.innerText(), /I observed water damage|60 square feet/);
         assert.doesNotMatch(await summary.innerText(), /The inspector noted/);
+        assert.doesNotMatch(await summary.innerText(), /嗯/);
+        assert.match(await summary.innerText(), /Mechanical dent on door/);
         await page.evaluate(async () => {
             localStorage.removeItem('chatgpt_api_key');
             const store = InspectionStore;

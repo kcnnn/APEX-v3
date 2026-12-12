@@ -1,5 +1,5 @@
-import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=5';
-import { recordingSegments, matchNarration } from './inspection-narration.js';
+import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=6';
+import { recordingSegments, matchNarration } from './inspection-narration.js?v=2';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
 import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=16';
 import { downspoutMaterialRecorded, downspoutPaintRecorded, elevationEdgeImages } from './inspection-downspout-evidence.js';

@@ -599,11 +599,12 @@
                 if (session !== voiceSession) return;
                 let interim = '';
                 for (let i = event.resultIndex; i < event.results.length; i++) {
-                    const text = event.results[i][0].transcript;
+                    const text = InspectionStore.cleanFieldTranscript(event.results[i][0].transcript);
+                    if (!text) continue;
                     if (event.results[i].isFinal) {
                         receivedSpeech = true;
                         field('details').value = `${field('details').value.trim()} ${text}`.trim(); dictated = true; aiReview = null; renderReview(); update();
-                    } else interim += text;
+                    } else interim = [interim, text].filter(Boolean).join(' ');
                 }
                 voice.textContent = interim || 'Listening…';
             };

@@ -80,7 +80,7 @@ const { chromium } = require('playwright');
         let previews = 0;
         const spuriousText = 'チャンネル登録をお願いいたします。';
         const windowNote = 'I checked the front window.';
-        const timedClips = [['ご視聴ありがとうございました。', windowNote], [spuriousText]];
+        const timedClips = [['ご視聴ありがとうございました。', 'I checked 嗯 the front window.'], [spuriousText]];
         const previewClips = [];
         let previewText = 'Live words in the field.';
         let releaseTranscript;

@@ -69,7 +69,8 @@ const { chromium } = require('playwright');
             }
             if (take === 2) return route.fulfill({ status: 401, json: { error: { message: 'Invalid key' } } });
             if (take === 3 && !live) return route.fulfill({ status: 503 });
-            return route.fulfill({ json: { text: (live ? previews : notes)[take] } });
+            const text = (live ? previews : notes)[take];
+            return route.fulfill({ json: { text: text?.replace(' is ', live ? ' 嗯 is ' : ' はい is ') } });
         });
         const base = process.env.APEX_TEST_URL || 'http://127.0.0.1:8000';
         await page.goto(base + '/inspection-capture.html');

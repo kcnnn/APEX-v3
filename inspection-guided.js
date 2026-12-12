@@ -985,11 +985,11 @@ ui.Mic.onclick = () => {
     const session = new SpeechRecognition();
     recognition = session;
     session.continuous = true;
-    session.lang = navigator.language || 'en-US';
+    session.lang = 'en-US';
     session.onresult = event => {
         if (recognition !== session || store.get().id !== recordId) return;
         const words = Array.from(event.results).slice(event.resultIndex)
-            .filter(result => result.isFinal).map(result => result[0].transcript.trim()).filter(Boolean);
+            .filter(result => result.isFinal).map(result => store.cleanFieldTranscript(result[0].transcript)).filter(Boolean);
         if (!words.length) return;
         ui.Notes.value = [ui.Notes.value.trim(), ...words].filter(Boolean).join(' ').slice(0, ui.Notes.maxLength);
         try { saveNotes(true); } catch { /* The shared store reports write failures. */ }

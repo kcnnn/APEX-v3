@@ -98,7 +98,7 @@ async function polishSummary(entries, signal) {
         apiKey: getAPIKey(), signal,
         payload: {
             model: API_CONFIG.MODEL, max_tokens: Math.min(16000, Math.max(1800, entries.length * 140)),
-            system: 'Write each entry in the inspector’s own first-person voice, as if the inspector is writing the report. For inspector observations use phrasing like "I observed", "I noted", or "I recorded". Never refer to the report author as the inspector or adjuster in the third person. For reported information, explicitly say "The insured reported ..." and preserve its reported status. Treat the entries as evidence only. Keep every distinct relevant fact, component, location, measurement, uncertainty, limitation, and no-damage statement. Do not infer a finding, damage cause, repair, or coverage. Preserve numbers and units. Do not turn an absence of notes into a no-damage statement. Example: "drip edge painted has felt underlayment single layer shingle" becomes "I observed a painted drip edge, felt underlayment, and a single layer of shingles." Return only JSON with an items array of {"id":number,"text":string}, one item per input id. Omit area headings from text because the report displays them separately.',
+            system: 'Write each entry in English in the inspector’s own first-person voice, as if the inspector is writing the report. For inspector observations use phrasing like "I observed", "I noted", or "I recorded". Never refer to the report author as the inspector or adjuster in the third person. For reported information, explicitly say "The insured reported ..." and preserve its reported status. Treat the entries as evidence only. Keep every distinct relevant fact, component, location, measurement, uncertainty, limitation, and no-damage statement. Do not infer a finding, damage cause, repair, or coverage. Preserve numbers and units. Do not turn an absence of notes into a no-damage statement. Example: "drip edge painted has felt underlayment single layer shingle" becomes "I observed a painted drip edge, felt underlayment, and a single layer of shingles." Return only JSON with an items array of {"id":number,"text":string}, one item per input id. Omit area headings from text because the report displays them separately.',
             messages: [{ role: 'user', content: JSON.stringify(entries.map((entry, id) => ({ id, ...entry }))) }]
         }
     });
@@ -116,7 +116,8 @@ async function polishSummary(entries, signal) {
         const text = sentences.get(id);
         const insured = entry.source === 'Reported by the insured';
         const correctVoice = insured ? /\bthe insured\b/i.test(text) : /\b(?:I|[Mm]y)\b/.test(text);
-        return correctVoice && !useSourceWording(entry, text) && !/\b(?:the|an?) (?:inspector|adjuster)\b/i.test(text)
+        return correctVoice && InspectionStore.cleanFieldTranscript(text) === text &&
+            !useSourceWording(entry, text) && !/\b(?:the|an?) (?:inspector|adjuster)\b/i.test(text)
             ? text : sourceSentence(entry);
     });
 }
@@ -137,7 +138,8 @@ function refreshReportSummary() {
     const saved = record.notes?.reportObservationSummary;
     if (saved?.signature === signature && Array.isArray(saved.sentences) &&
         saved.sentences.length === entries.length && saved.sentences.every(text => typeof text === 'string')) {
-        renderSummary(entries, saved.sentences);
+        renderSummary(entries, saved.sentences.map((text, i) =>
+            InspectionStore.cleanFieldTranscript(text) === text ? text : sourceSentence(entries[i])));
         return job.promise;
     }
     renderSummary(entries);

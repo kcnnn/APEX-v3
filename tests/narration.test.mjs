@@ -66,6 +66,15 @@ test('rejected audio cannot supply a caption or move accepted words to an earlie
     assert.deepEqual(notes.get(shots[1]).parts, ['Vanity.']);
 });
 
+test('removing stray speech also skips its word offsets without shifting the next photo', () => {
+    const clean = value => value.replace(/嗯/g, '').trim();
+    const [segment] = recordingSegments({
+        segments: [{ start: 0, end: 15, text: 'Drawer. 嗯嗯嗯嗯 Baseboard.' }],
+        words: ['Drawer', '嗯', '嗯', '嗯', '嗯', '嗯Baseboard'].map((word, i) => ({ word, start: [1, 2, 3, 4, 5, 13][i] }))
+    }, clean);
+    assert.deepEqual(segment.wordTimes, [1000, 13000]);
+});
+
 test('the drawer prompt sets the caption without supplying evidence or guessing a compartment', () => {
     for (const area of ['Separate cabinet', 'Under-sink cabinet', '']) {
         const verified = new Set();

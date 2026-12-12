@@ -24,11 +24,12 @@ const { chromium } = require('playwright');
             const room = 'water-bathroom';
             InspectionStore.note('fieldCapture', { loss: 'water', active: room, activeSection: room, waterRoom: room });
             const field = { section: 'Miscellaneous', fieldCaptureShot: room, location: 'Bathroom', dictated: true };
-            InspectionStore.saveObservation({ ...field, id: 'mixed', details: finding + '\n' + stray });
+            InspectionStore.saveObservation({ ...field, id: 'mixed', details: finding.replace(' The', ' 嗯 The') + '\n' + stray });
             InspectionStore.saveObservation({ ...field, id: 'noise', details: stray });
             InspectionStore.saveObservation({ ...field, id: 'typed', dictated: false, details: 'Typed label ' + stray });
+            InspectionStore.note('fieldDraft', { dictated: true, details: 'Door casing. 嗯 Tape visible.' });
             const id = await InspectionStore.saveFieldRecording(InspectionStore.get().id, {
-                ...field, details: '', cameraShots: [{ at: 100 }, { at: 2200 }]
+                ...field, details: '', audioPreview: '嗯、はい。', cameraShots: [{ at: 100 }, { at: 2200 }]
             }, new Blob(['test clip'], { type: 'audio/webm' }));
             window.sessionStorage.setItem('clip', id);
             localStorage.setItem('chatgpt_api_key', 'sk-test');
@@ -41,9 +42,11 @@ const { chromium } = require('playwright');
         await page.waitForFunction(() => InspectionStore.get().observations[sessionStorage.getItem('clip')].audioNeedsReview);
         const notes = await page.evaluate(() => InspectionStore.get().observations);
         assert.equal(notes.mixed.details, finding);
-        assert.equal(notes.mixed.originalDictation, finding + '\n' + stray);
+        assert.equal(notes.mixed.originalDictation, finding.replace(' The', ' 嗯 The') + '\n' + stray);
         assert.equal(notes.noise.details, '');
         assert.equal(notes.typed.details, 'Typed label ' + stray);
+        assert.equal(await page.evaluate(() => InspectionStore.get().notes.fieldDraft.details), 'Door casing. Tape visible.');
+        assert.equal(await page.evaluate(() => InspectionStore.get().observations[sessionStorage.getItem('clip')].audioPreview), '');
         assert.deepEqual(await page.locator('#savedFieldNotes p').allTextContents(), [finding, notes.typed.details]);
 
         await page.locator('#voice').click();
@@ -54,6 +57,7 @@ const { chromium } = require('playwright');
         await page.locator('#savedFieldNotes').getByText(reading, { exact: true }).waitFor();
         await page.goto(base + '/inspection-review.html');
         const report = await page.locator('#reviewContent').innerText();
+        assert.doesNotMatch(report, /嗯/);
         assert.ok(report.includes(finding) && report.includes(reading));
         assert.equal(report.split(stray).length, 2, 'only the deliberately typed phrase remains');
         assert.equal(await page.locator('#reviewContent .review-note').count(), 3);
@@ -61,6 +65,7 @@ const { chromium } = require('playwright');
         await page.locator('#claimNotesFormat').selectOption('detailed');
         const summary = await page.locator('#claimNotesText').inputValue();
         assert.match(summary, /3 saved inspector observations/);
+        assert.doesNotMatch(summary, /嗯/);
         assert.equal(summary.split(stray).length, 2);
         assert.doesNotMatch(summary, /Damage in the kitchen/);
     } finally {

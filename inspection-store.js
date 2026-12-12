@@ -121,18 +121,43 @@ function normalizeWaterTrimLabel(label, photo, notes, namedRoom) {
     return label.replace(match[0], ' · ' + match[1]);
 }
 
-// Speech services sometimes produce a video sign-off in gaps between
-// utterances. Only suppress known phrases so names and units stay intact.
+// An English speech request can still produce stray syllables in other
+// scripts. Keep accented Latin names, punctuation and measurement symbols.
+const straySpeech = /(?:(?![\p{Script=Latin}µμΩ])\p{L}\p{M}*|[\u3000-\u303f\u3040-\u30ff\uff01\uff0c\uff0e\uff1a\uff1b\uff1f\uff61-\uff65])+/gu;
+
+function englishSpeech(text) {
+    if (!/[^\x00-\x7f]/.test(text)) return text;
+    const words = text.replace(straySpeech, ' ');
+    if (words === text) return text;
+    // A removed fragment can separate two words or occupy its own line.
+    return words.replace(/(^|[.!?,;:])[ \t]+[,.!?;:]+(?=\s|$)/gm, '$1')
+        .replace(/[ \t]+([.,;:!?])(?=\s|$)/g, '$1')
+        .replace(/[ \t]+/g, ' ').replace(/^ +| +$/gm, '')
+        .replace(/\n{2,}/g, '\n').trim();
+}
+
 function cleanFieldTranscript(text) {
     if (typeof text !== 'string') return '';
-    const cleaned = text
-        .replace(/(?:チャンネル登録(?:を)?(?:よろしく)?お願い(?:いた)?します|ご視聴ありがとうございました)[。！？.!?]*/gu, '')
+    const cleaned = englishSpeech(text)
         .replace(/(^|[.!?]\s+|\n)\s*(?:(?:please )?subscribe to (?:my|the|our|this) channel|(?:thanks|thank you) for watching)(?:[.!?]+|$)/gi, '$1')
         .trim();
     return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : '';
 }
 
-const legacySubscriptionLine = /(?:^|\s)チャンネル登録をお願いいたします[。.!！]?\s*$/;
+function cleanSavedSpeech(note) {
+    if (note?.audioPreview) note.audioPreview = cleanFieldTranscript(note.audioPreview);
+    if (!note?.dictated || typeof note.details !== 'string') return;
+    const details = englishSpeech(note.details);
+    if (details === note.details) return;
+    // Retain the original on this device. Only cleaned text goes into the
+    // field, photo context and report. Keep an empty recording playable.
+    note.originalDictation ??= note.details;
+    note.details = cleanFieldTranscript(details);
+    if (!note.details && note.audioKey) {
+        note.audioPending = false;
+        note.audioNeedsReview = true;
+    }
+}
 
 function readInspectionRecord() {
     try {
@@ -154,18 +179,9 @@ function readInspectionRecord() {
         const namedSections = record.notes?.fieldCapture?.namedSections || [];
         for (const section of namedSections) section.label = captureRoomLabel(section.label);
         const namedWaterRooms = new Set(namedSections.filter(section => section.waterRoom).map(section => section.id));
+        cleanSavedSpeech(record.notes?.fieldDraft);
         for (const note of Object.values(record.observations)) {
-            // Older field recordings could save this line verbatim. Preserve the
-            // original transcript and all photo/audio links on the device.
-            if (note.dictated && note.fieldCaptureShot && !note.originalDictation &&
-                typeof note.details === 'string' && legacySubscriptionLine.test(note.details)) {
-                note.originalDictation = note.details;
-                note.details = note.details.replace(legacySubscriptionLine, '').trimEnd();
-                if (!note.details && note.audioKey) {
-                    note.audioPending = false;
-                    note.audioNeedsReview = true;
-                }
-            }
+            cleanSavedSpeech(note);
             if (typeof note.location === 'string' && (namedWaterRooms.has(note.fieldCaptureShot) || note.fieldCaptureShot?.startsWith('water-'))) {
                 note.location = captureRoomLabel(note.location);
             }
@@ -282,6 +298,7 @@ window.InspectionStore = {
     getForReport() {
         // Omit unconfirmed speech and original, unfiltered text from the report copy.
         const record = readInspectionRecord();
+        delete record.notes.fieldDraft;
         for (const [id, note] of Object.entries(record.observations)) {
             if (!note.details && (note.audioNeedsReview || note.originalDictation)) delete record.observations[id];
             delete note.originalDictation;

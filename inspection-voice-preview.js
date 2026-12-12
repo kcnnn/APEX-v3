@@ -29,6 +29,8 @@ export function transcriptionForm(file, filename, timed = false) {
     form.set('file', file, filename);
     form.set('language', 'en');
     form.set('model', timed ? 'whisper-1' : 'gpt-4o-mini-transcribe');
+    // Whisper uses its prompt as preceding transcript text, not instructions.
+    if (!timed) form.set('prompt', 'Transcribe only the spoken English. Omit filler sounds and silence. Preserve names, measurements and units.');
     if (timed) {
         form.set('response_format', 'verbose_json');
         form.append('timestamp_granularities[]', 'segment');

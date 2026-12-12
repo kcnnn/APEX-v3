@@ -4,8 +4,13 @@ const token = word => word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const burstMs = 8000;
 
 export function recordingSegments(result, clean) {
-    const words = Array.isArray(result.words) ? result.words.filter(word =>
-        Number.isFinite(word.start) && typeof word.word === 'string') : [];
+    // Apply the same speech filter before matching words to cleaned text.
+    // Dropped filler tokens must not shift later descriptions to another shot.
+    const words = Array.isArray(result.words) ? result.words.flatMap(word => {
+        if (!Number.isFinite(word.start) || typeof word.word !== 'string') return [];
+        const text = clean(word.word);
+        return text ? [{ start: word.start, word: text }] : [];
+    }) : [];
     const segments = [];
     let cursor = 0;
     for (const segment of result.segments) {
