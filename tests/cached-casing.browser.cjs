@@ -102,7 +102,7 @@ const { chromium } = require('playwright');
         assert.equal(saved.photos.measured.guidedLabel, 'Bathroom · Door casing measurement');
         assert.equal(saved.photos.wall.guidedLabel, 'Bathroom · Door casing measurement');
         assert.deepEqual(check('wall').waterVerifiedTrim, ['casing']);
-        assert.equal(saved.photos.unreadable.guidedLabel, 'Bathroom · Door casing');
+        assert.equal(saved.photos.unreadable.guidedLabel, 'Bathroom');
         assert.equal(saved.photos.edited.guidedLabel, 'Bathroom · Pocket door trim');
         assert.equal(await page.locator('#reviewFollowups button').filter({ hasText: /door casing/i }).count(), 0);
         assert.deepEqual(errors, []);

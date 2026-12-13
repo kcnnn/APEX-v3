@@ -268,13 +268,48 @@ function supplyLineShot(photo, record) {
     return { photo, section, group: photo.fieldWaterCaptureGroup, at: Date.parse(photo.capturedAt), full, underSink };
 }
 
+// An image review may already have finished when its spoken note arrives.
+// Repair the display copy too, including older inspections opened offline.
+function applyRoomCaption(photo, record, rooms) {
+    const section = photo.fieldCaptureShot;
+    if (!section || photo.guidedLabelEdited || photo.fieldLocationEdited ||
+        (!/^(?:room|water)-/.test(section) && !rooms.has(section))) return;
+    const check = record.notes?.['fieldPhotoReview:' + photo.revision];
+    const linked = record.observations[photo.fieldCaptureNoteId];
+    const sameRoom = linked && linked.fieldCaptureShot === section;
+    const narrated = sameRoom && (linked.dictated || photo.fieldCaptureNarrated);
+    if (photo.fieldCaptureTask || (check?.subjectId === section && check.waterVerifiedTrim?.length)) return;
+    if (narrated && / · (?:Overview|Baseboard|Door casing)$/i.test(photo.label)) {
+        photo.guidedLabel = photo.label;
+        return;
+    }
+    if (narrated && photo.label === linked.location && /\bover[ -]?views?\b/i.test(linked.details)) {
+        photo.guidedLabel = photo.label + ' · Overview';
+        return;
+    }
+    // An older automatic trim guess is not a direction from the inspector.
+    // Preserve room identifiers (for instance Bedroom · Daughter).
+    const guess = /^(.*) · (Baseboard|Door casing)$/i.exec(photo.guidedLabel || photo.label);
+    if (!guess || (!photo.guidedLabel && check?.subjectId !== section)) return;
+    const words = sameRoom ? linked.details : check?.subjectId === section ? check.context : '';
+    const named = guess[2] === 'Baseboard' ? /\bbase[ -]?boards?\b/i : /\b(?:casings?|door trim|trim around the door)\b/i;
+    if (!named.test(words)) {
+        photo.guidedLabel = check?.subjectId === section && check.waterEvidence?.includes('overview')
+            ? guess[1] + ' · Overview' : guess[1];
+    }
+}
+
 function readCaptionedRecord() {
     const record = readInspectionRecord();
     // The shutter can come just before or after the spoken description.
     // Project captions only on the display copy. A later check, edit or
     // deletion can change the result, and an inherited label can never
     // become an independent source on the next save or backup.
-    const shots = Object.values(record.photos).map(photo => supplyLineShot(photo, record));
+    const rooms = new Set(record.notes?.fieldCapture?.namedSections?.filter(item => item.room || item.waterRoom).map(item => item.id));
+    const shots = Object.values(record.photos).map(photo => {
+        applyRoomCaption(photo, record, rooms);
+        return supplyLineShot(photo, record);
+    });
     if (!shots.some(shot => shot?.underSink)) return record;
     function fillLocations(ordered) {
         let source;

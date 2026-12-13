@@ -76,10 +76,19 @@ export function matchNarration(shots, segments, describe, isTask = () => false) 
             previousCue = part.cue;
         }
     }
-    // A transcript without timestamps can only resolve an unambiguous
-    // one-description-per-frame sequence. Otherwise keep it as a room note.
+    // With no speech clock, a single overview can still describe one
+    // uninterrupted burst. Never guess which burst or detail it belongs to.
     const timed = parts.every(part => Number.isFinite(part.at));
-    if (!timed && (anchors.size !== shots.length || parts.length !== shots.length)) return byShot;
+    const sameRun = (a, b) => (a.target?.id ?? a.target) === (b.target?.id ?? b.target) &&
+        Math.abs(a.at - b.at) <= burstMs;
+    // A room observation spoken well away from any shutter is still saved
+    // by the caller, but isn't evidence of what the nearest photo shows.
+    if (describe && timed && parts.length === 1 &&
+        !shots.some(shot => Math.abs(shot.at - parts[0].at) <= burstMs)) return byShot;
+    if (!timed && (anchors.size !== shots.length || parts.length !== shots.length)) {
+        if (parts.length !== 1 || parts[0].cue !== 'Overview' ||
+            shots.some((shot, i) => isTask(shot) || (i && !sameRun(shot, shots[i - 1])))) return byShot;
+    }
     if (anchors.size < 2 || anchors.size > shots.length) anchors.clear();
     let index = 0;
     let previousAnchor = -1;
@@ -98,20 +107,29 @@ export function matchNarration(shots, segments, describe, isTask = () => false) 
         if (!byShot.has(shot)) byShot.set(shot, { parts: [], related: [] });
         byShot.get(shot).parts.push(part.text);
     }
-    // Link a short run to the same note only when the inspector actually
-    // described multiple overviews. Stop at another description or reminder.
+    // “Here's my bathroom overview” applies to the same run of shutters
+    // as “overview photos”. Only overviews can extend to silent frames.
     const shared = new Set();
     for (const [i, shot] of shots.entries()) {
         const note = byShot.get(shot);
         if (!note || isTask(shot)) continue;
         const text = note.parts.join(' ');
-        if (describe?.(text) !== 'Overview' || !/\b(?:overviews|photos|pictures|shots|views)\b/i.test(text)) continue;
+        if (describe?.(text) !== 'Overview') continue;
         for (const step of [-1, 1]) {
             for (let j = i + step; shots[j]; j += step) {
                 const other = shots[j];
-                if (byShot.has(other) || shared.has(other) || isTask(other) ||
-                    (other.target?.id ?? other.target) !== (shot.target?.id ?? shot.target) ||
-                    Math.abs(other.at - shot.at) > burstMs) break;
+                if (shared.has(other) || isTask(other) ||
+                    !sameRun(other, shots[j - step])) break;
+                const next = byShot.get(other);
+                if (next) {
+                    // A comment about the background continues the same view.
+                    // Keep its words once, in order, without inventing a detail.
+                    const words = next.parts.join(' ');
+                    if (step < 0 || describe(words) ||
+                        !/\b(?:background|at the edge|behind me|in the distance|can see|visible|no damage)\b/i.test(words)) break;
+                    note.parts.push(...next.parts);
+                    byShot.delete(other);
+                }
                 note.related.push(other.batch);
                 shared.add(other);
             }

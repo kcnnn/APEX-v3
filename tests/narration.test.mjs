@@ -36,14 +36,61 @@ test('word offsets distinguish unpunctuated subjects and repeated overviews from
     assert.equal([...notes.values()].flatMap(note => note.parts).join(' '), text);
 });
 
-test('a single overview stays on its frame and plural overviews stop at a reminder or pause', () => {
+test('singular and plural overviews cover the same burst and stop at a reminder or pause', () => {
     const shots = frames(1000, 1800, 2500, 3000, 12000);
     const single = matchNarration(shots, [{ at: 1000, text: 'Bathroom overview.' }], waterNarrationCue);
-    assert.deepEqual(single.get(shots[0]).related, []);
+    assert.deepEqual(single.get(shots[0]).related, [1, 2, 3]);
     const group = [{ at: 1000, text: 'Overview photos of this bathroom.' }];
     const interrupted = matchNarration(shots, group, waterNarrationCue, shot => shot.batch === 2);
     assert.deepEqual(interrupted.get(shots[0]).related, [1]);
     assert.deepEqual(matchNarration(shots, group, waterNarrationCue).get(shots[0]).related, [1, 2, 3]);
+});
+
+test('overview sharing stops at the next subject, room boundary, or long pause', () => {
+    const shots = frames(0, 1100, 4300, 7100, 10000, 11500, 11900);
+    const parts = [{ at: 1200, text: "Here's my bathroom overview." }, { at: 11550, text: "Here's the casing." }];
+    const notes = matchNarration(shots, parts, waterNarrationCue);
+    assert.deepEqual(notes.get(shots[1]).related, [0, 2, 3, 4]);
+    assert.deepEqual(notes.get(shots[5]).related, []);
+    assert.equal(notes.has(shots[6]), false);
+    shots[3].target = 'kitchen';
+    assert.deepEqual(matchNarration(shots, parts, waterNarrationCue).get(shots[1]).related, [0, 2]);
+    const overview = [{ text: 'Here is my overview of the bathroom.' }];
+    assert.deepEqual(matchNarration(frames(0, 9000), overview, waterNarrationCue).size, 0);
+    const close = frames(0, 1200);
+    assert.deepEqual(matchNarration(close, overview, waterNarrationCue).get(close[0]).related, [1]);
+    assert.equal(matchNarration(close, [{ at: 30000, text: 'Here is the casing.' }], waterNarrationCue).size, 0);
+});
+
+test('background observations stay with the overview and a focused fixture starts a new description', () => {
+    const shots = frames(0, 1600, 2900, 4400);
+    const parts = ['Here is my bathroom overview.', 'There is a baseboard in the background.', 'Here is the toilet.'];
+    const notes = matchNarration(shots, parts.map((text, i) => ({ text, at: [0, 1700, 4400][i] })), waterNarrationCue);
+    assert.deepEqual(notes.get(shots[0]), { parts: parts.slice(0, 2), related: [1, 2] });
+    assert.deepEqual(notes.get(shots[3]).parts, [parts[2]]);
+    assert.equal(notes.size, 2);
+    const unknown = matchNarration(shots, [{ text: parts[0], at: 0 }, { text: "Here's the towel rail.", at: 2900 }], waterNarrationCue);
+    assert.deepEqual(unknown.get(shots[0]).related, [1]);
+    assert.deepEqual(unknown.get(shots[2]).parts, ["Here's the towel rail."]);
+});
+
+test('room overview and named trim follow the matched words, never a stray trim guess', () => {
+    const label = (context, subject, task) => {
+        const intent = waterPhotoIntent({ context, subject, task, verified: new Set() });
+        return waterRoomPhotoLabel(room, intent.subject, intent.area);
+    };
+    for (const guess of ['', 'Door casing', 'Baseboard measurement', 'Floor', 'Wall', 'Vanity']) {
+        assert.equal(label("Here's my bathroom overview.", guess), 'Bathroom · Overview');
+    }
+    for (const context of ['', 'Bathroom.', 'There is no baseboard.', 'The baseboard is in the background.']) {
+        assert.equal(label(context, 'Baseboard'), 'Bathroom');
+    }
+    assert.equal(label('', 'Door casing'), 'Bathroom');
+    assert.equal(label('Here is the base board.', 'Door casing'), 'Bathroom · Baseboard');
+    assert.equal(label("Here’s the casing.", 'Wall'), 'Bathroom · Door casing');
+    assert.equal(label('Door trim with a tape measure.', ''), 'Bathroom · Door casing');
+    assert.equal(label('', 'Baseboard', 'water-baseboard'), 'Bathroom · Baseboard');
+    assert.equal(label('', 'Sink'), 'Bathroom · Sink');
 });
 
 test('a detail can come first and simultaneous recognition results use the order spoken', () => {

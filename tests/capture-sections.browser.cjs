@@ -162,7 +162,7 @@ const { chromium } = require('playwright');
             .map(photo => [photo.fieldCaptureShot, photo.label]));
         assert.deepEqual(clip, [
             [daughterRoom, 'Bedroom · Daughter · Overview'],
-            [daughterRoom, 'Bedroom · Daughter'],
+            [daughterRoom, 'Bedroom · Daughter · Overview'],
             [daughterRoom, 'Bedroom · Daughter · Wall']
         ]);
         await page.getByRole('button', { name: 'Start voice note' }).click();
@@ -184,7 +184,7 @@ const { chromium } = require('playwright');
         await page.getByRole('button', { name: 'Stop voice note' }).waitFor();
         assert.match(await liveNote.inputValue(), /This is the carpeting\.$/);
         await page.getByRole('button', { name: 'Review', exact: true }).click();
-        await gallery.getByRole('button', { name: 'Bedroom · Daughter · Overview', exact: true }).waitFor();
+        assert.equal(await gallery.getByRole('button', { name: 'Bedroom · Daughter · Overview', exact: true }).count(), 2);
         await gallery.getByRole('button', { name: 'Bedroom · Daughter · Floor carpeting', exact: true }).waitFor();
         await gallery.getByRole('button', { name: 'Bedroom · Daughter · Floor carpeting', exact: true }).click();
         await page.getByLabel('Photo detail').fill('Floor carpeting - Staining');

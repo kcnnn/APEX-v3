@@ -108,6 +108,7 @@ export function waterRoomPhotoLabel(room, subject, area) {
 export const waterEvidenceKeys = [...tasks.map(task => task.key), 'cabinet-present', 'baseboard-present', 'casing-present', 'wall-present', 'tape-present'];
 
 export const waterPhotoInstructions = `For interior photos, set waterEvidence to an array of qualifying visible evidence tags. Use only the image to verify each tag. A note, filename, or requested photo is never proof. Rules:
+For a narrated room overview, treat incidental flooring, walls, baseboards and casing as background. Report visible trim using baseboard-present or casing-present. Never select a detail just because it appears in the frame. Leave subject empty if there is no clear focal point.
 overview: a wide room view showing the layout of the room and the relationship between multiple fixtures, walls, or openings. A shot centered on a sink basin and faucet is a Sink detail, even if the countertop, mirror, or cabinet appears around it. A single cabinet, toilet, doorway, plumbing connection or trim detail is also a component shot. For component shots use view Detail or Close-up and give the dominant visible subject. A context shot showing the floor together with doors and walls is a room overview even when the floor occupies most of the frame. For a photo specifically framed to document the floor itself, use Floor carpeting when installed carpet is clearly visible, or Floor otherwise. A loose rug is not installed carpet. Set waterFraming to "room-context" for an overview, "detail" for an isolated subject, or "" if unclear.
 supply-line: the plumbing supply line or connection is clearly visible. Do not infer that it leaked.
 moisture: a moisture meter display with a legible reading. A tight crop of the meter is acceptable. Do not require that the probe contact is visible in the same frame.
@@ -123,39 +124,57 @@ cabinet-present, baseboard-present, casing-present, wall-present: return wheneve
 const sourceMentioned = /\b(?:supply[ -](?:lines?|hoses?)|shut[ -]?off valves?|under[ -]?(?:the )?sink leak|leak(?:ing)? (?:under|beneath) (?:the )?sink)\b/i;
 
 export function waterNarrationSubject(text) {
-    if (/\b(?:overviews?|wide (?:shots?|views?)|overall (?:shots?|views?))\b/i.test(text)) return 'Overview';
+    if (/\b(?:over[ -]?views?|(?:wide|overall) (?:shots?|views?|photos?|pictures?))\b/i.test(text)) return 'Overview';
     if (/\bvanity (?:with|has) (?:\w+ )?drawers?\b/i.test(text)) return 'Vanity';
+    if (/\b(?:moisture meter|moisture reading)\b/i.test(text)) return 'Moisture meter reading';
+    // Presence in the background is useful for reminders, not a change
+    // from an overview to an intentional trim detail.
+    const trim = /\b(base[ -]?boards?|(?:door )?casings?|door[ -]?(?:trim|mou?lding)|trim (?:on|around) (?:the )?door)\b/i.exec(text);
+    if (trim && !/\b(?:in the background|in the distance|at the edge|behind me|visible in)\b/i.test(text) &&
+        !/\b(?:no|without|not|missing|need to (?:take|photograph|measure)|can see|room has)\b[^.!?]*$/i.test(text.slice(0, trim.index))) {
+        const component = /^base/i.test(trim[1]) ? 'Baseboard' : 'Door casing';
+        return /\b(?:tape|measur(?:e|ing|ement))\b/i.test(text) ? component + ' measurement' : component;
+    }
     const descriptions = [
-        [/\b(?:moisture meter|moisture reading)\b/i, 'Moisture meter reading'],
         [/\b(?:hinge|hinges)\b/i, 'Cabinet hinge'],
         [/\b(?:drawer|drawers|drawer slide)\b/i, 'Drawer construction'],
-        [/\bbaseboards?\b.*\b(?:tape|measure|measurement)\b|\b(?:tape|measure|measurement)\b.*\bbaseboards?\b/i, 'Baseboard measurement'],
-        [/\b(?:door )?casing\b.*\b(?:tape|measure|measurement)\b|\b(?:tape|measure|measurement)\b.*\bcasing\b/i, 'Door casing measurement'],
         [/\b(?:(?:wall|drywall|sheetrock) texture|texture (?:of|on) (?:the )?(?:wall|drywall|sheetrock)|smooth wall)\b/i, 'Wall texture'],
         [sourceMentioned, 'Supply line'],
         [/\bvanity\b/i, 'Vanity'], [/\b(?:cabinet(?:s|ry)?|cupboard)\b/i, 'Cabinet'],
-        [/\bbaseboards?\b/i, 'Baseboard'], [/\b(?:door casing|door trim)\b/i, 'Door casing'],
         [/\bcarpet(?:ed|ing)?\b/i, 'Floor carpeting'],
         [/\bfloor(?:ing)?\b/i, 'Floor'], [/\bwall\b/i, 'Wall'],
-        [/\bceiling\b/i, 'Ceiling'], [/\bsink\b/i, 'Sink']
+        [/\bceiling\b/i, 'Ceiling'], [/\bsink\b/i, 'Sink'], [/\btoilet\b/i, 'Toilet'],
+        [/\b(?:bathtub|tub)\b/i, 'Tub'], [/\bshower\b/i, 'Shower']
     ];
     return descriptions.find(([pattern]) => pattern.test(text))?.[1];
 }
 
 export function waterNarrationCue(text) {
     const subject = waterNarrationSubject(text);
+    if (subject === 'Overview') return subject;
     return subject && [subject, waterNarrationArea(text)].filter(Boolean).join(' · ');
 }
 
 // A reminder identifies the intended detail. The image check independently
 // establishes whether the shot actually documents it, including tool readings.
-export function waterPhotoIntent({ task, context, subject, area, verified, useVisibleSubject, cabinet }) {
+export function waterPhotoIntent({ task, context, subject, area, verified, useVisibleSubject, cabinet, narrated = true }) {
     // A verified tape identifies the actual trim even if the first pass
     // guessed Wall or the inspector had tapped the other trim reminder.
     const trim = waterTrimKeys.find(key => verified.has(key));
     if (trim) return { subject: waterEvidenceLabel(trim), area: '' };
     const requested = task?.startsWith('water-') && waterEvidenceLabel(task.slice(6));
     const spoken = waterNarrationSubject(context);
+    // Photo-specific speech sets the framing. A trim guess on its own
+    // can prompt a measurement, but cannot supply the photo's caption.
+    if (narrated && spoken === 'Overview' && (!requested || requested === 'Overview')) {
+        return { subject: 'Overview', area: '' };
+    }
+    const isTrim = value => /^(?:Baseboard|Door casing)(?: measurement)?$/.test(value);
+    if (!requested && isTrim(spoken)) return { subject: waterVisibleSubject(spoken, verified), area: '' };
+    if (isTrim(subject)) {
+        if (isTrim(requested)) return { subject: waterVisibleSubject(requested, verified), area: '' };
+        subject = requested === 'Overview' || verified.has('overview') ? 'Overview' : '';
+    }
     const namedArea = waterNarrationArea(context);
     const hardware = ['Drawer construction', 'Cabinet hinge'];
     const sameCabinet = hardware.includes(requested) && ['Vanity', 'Cabinet', 'Storage cabinet'].includes(subject);
@@ -200,7 +219,7 @@ export function waterFollowups(room, photos, context, reportedCause, record, sig
     for (const photo of photos) {
         const check = record.notes['fieldPhotoReview:' + photo.revision];
         if (!photo.qualityWarning && check?.subjectId === room.id && !check.issue && !check.failed) {
-            if (check.waterTrimChecked && check.waterSubject === 'Door casing') casingPhoto = true;
+            if (check.waterTrimChecked && (check.waterSubject === 'Door casing' || check.casingDetail)) casingPhoto = true;
             (check.waterEvidence || []).forEach(key => {
                 if (key === 'overview' && photo.guidedLabelEdited) return;
                 const uncheckedTrim = waterTrimKeys.includes(key) && !check.waterVerifiedTrim?.includes(key);
@@ -216,10 +235,11 @@ export function waterFollowups(room, photos, context, reportedCause, record, sig
         const check = record.notes['fieldPhotoReview:' + photo.revision];
         if (photo.qualityWarning || (check?.subjectId === room.id && check.issue)) return false;
         if (photo.guidedLabelEdited) return / · (?:room )?overview$/i.test(photo.guidedLabel);
-        if (check?.subjectId === room.id && !check.failed && check.waterSubject && check.waterSubject !== 'Overview') return false;
         const labeled = / · (?:room )?overview$/i.test(photo.guidedLabel || photo.label || '');
+        if (labeled) return true;
+        if (check?.subjectId === room.id && !check.failed && check.waterSubject && check.waterSubject !== 'Overview') return false;
         const note = record.observations[photo.fieldCaptureNoteId];
-        return labeled || (note?.fieldCaptureShot === room.id && waterNarrationSubject(note.details || '') === 'Overview');
+        return note?.fieldCaptureShot === room.id && waterNarrationSubject(note.details || '') === 'Overview';
     });
     const reported = pattern => context.split(/[.!?;\n]/).some(clause =>
         pattern.test(clause) && !/\b(?:no|without)\b.*$/i.test(clause.slice(0, clause.search(pattern))));

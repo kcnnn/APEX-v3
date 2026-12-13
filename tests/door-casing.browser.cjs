@@ -76,10 +76,11 @@ const { chromium } = require('playwright');
             }, index);
         };
 
-        // An identified casing and spoken description alone cannot clear the request.
+        // A general room note and an unverified trim guess cannot label this
+        // shot or clear the request. Only the next shot shows a readable tape.
         await reminder(capture, bathroomCasing).waitFor();
         await page.locator('#openCamera').click();
-        assert.deepEqual(await take(0), ['Bathroom · Door casing', [], false]);
+        assert.deepEqual(await take(0), ['Bathroom', [], false]);
         await page.locator('#closeCamera').click();
         await reminder(capture, bathroomCasing).waitFor();
         assert.match(await reminder(capture, bathroomCasing).textContent(), /verify tape marks/i);

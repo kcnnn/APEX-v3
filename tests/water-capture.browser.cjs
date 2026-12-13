@@ -167,7 +167,7 @@ const { chromium } = require('playwright');
             const record = InspectionStore.get();
             const last = Object.values(record.photos).at(-1);
             return last.guidedLabel;
-        }), 'Bathroom · Hall · Baseboard');
+        }), 'Bathroom · Hall');
         await takeRegularPhoto({ issue: 'Photo appears blurry', waterEvidence: ['baseboard'] });
         await baseboard.waitFor({ state: 'attached' });
         tape = 'baseboard';
@@ -254,7 +254,8 @@ const { chromium } = require('playwright');
         assert.equal(await thumbnails.getByRole('button', { name: 'Unlocated photo', exact: true }).count(), 2);
         await assign.click();
         await page.getByRole('button', { name: 'Confirm photo locations' }).waitFor({ state: 'hidden' });
-        assert.equal(await thumbnails.getByRole('button', { name: 'Bathroom · Door casing', exact: true }).count(), 4);
+        assert.equal(await thumbnails.getByRole('button', { name: 'Bathroom', exact: true }).count(), 4);
+        assert.equal(await thumbnails.getByRole('button', { name: 'Bathroom · Door casing', exact: true }).count(), 0);
         assert.equal(locationChecks, 5);
 
         await page.evaluate(async () => {

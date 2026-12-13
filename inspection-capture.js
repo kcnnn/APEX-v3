@@ -1,7 +1,7 @@
 import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=7';
-import { recordingSegments, matchNarration } from './inspection-narration.js?v=2';
+import { recordingSegments, matchNarration } from './inspection-narration.js?v=3';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
-import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=17';
+import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=18';
 import { downspoutMaterialRecorded, downspoutPaintRecorded, elevationEdgeImages } from './inspection-downspout-evidence.js';
 import { preparePhoto } from './photo-import.js';
 import { cameraPhotoWarning } from './inspection-photo-quality.js';
@@ -1690,8 +1690,9 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
         const visible = foundDownspout || (item.elevationKey && photo.fieldCaptureTask !== 'measurement' &&
             !existingDownspout.visible && await scanElevationDownspout(mediaType, base64Data, edges));
         const labeledOverview = / · (?:room )?overview$/i.test(photo.guidedLabel || photo.label || '');
-        const overviewIntent = reviewWater && (photo.fieldCaptureTask === 'water-overview' ||
-            waterNarrationSubject(context) === 'Overview');
+        const narrated = !!(photo.fieldCaptureNarrated || initialRecord.observations[photo.fieldCaptureNoteId]?.dictated);
+        const spokenOverview = reviewWater && waterNarrationSubject(context) === 'Overview';
+        const overviewIntent = spokenOverview || photo.fieldCaptureTask === 'water-overview';
         const waterTags = reviewWater && !issue && Array.isArray(waterEvidence)
             ? waterEvidence.filter(key => waterEvidenceKeys.includes(key)) : [];
         const trimSubject = waterTrimKeys.includes(waterEvidenceForSubject(subject));
@@ -1717,7 +1718,7 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
         const hasDetailEvidence = [...verifiedWater].some(key => key !== 'overview' && waterEvidenceLabel(key));
         const surfaceSubject = ['Floor', 'Floor carpeting', 'Wall', 'Ceiling'].includes(subject);
         const overviewAudit = reviewWater && !issue && !photo.guidedLabelEdited &&
-            waterFraming !== 'room-context' && !hasDetailEvidence &&
+            !(narrated && spokenOverview) && waterFraming !== 'room-context' && !hasDetailEvidence &&
             (surfaceSubject || (!trim && (trimSubject || trimTags.length)) || (!specificWaterSubject &&
                 (overviewIntent || labeledOverview || view === 'Overview' || subject === 'Overview' || verifiedWater.has('overview'))))
             ? await verifyWaterOverview(mediaType, base64Data) : null;
@@ -1726,10 +1727,13 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
             trim = await verifyWaterTrim(source);
             if (trim) verifiedWater.add(trim);
         }
-        // A spoken or prompted overview resolves ambiguity, but a clear detail still needs its own label.
+        // Keep the visual evidence separate from the caption. Trim in a
+        // room view can trigger a follow-up without becoming the subject.
         const detailEvidence = hasDetailEvidence || overviewAudit?.subject ||
             (specificWaterSubject && (waterFraming === 'detail' || !surfaceSubject));
         const roomContext = !trim && (waterFraming === 'room-context' || overviewAudit?.roomContext ||
+            ((trimSubject || surfaceSubject || subject === 'Baseboard' || subject === 'Door casing') &&
+                (view === 'Overview' || verifiedWater.has('overview'))) ||
             (overviewIntent && !detailEvidence));
         const latest = store.get();
         if (!photoCheckCurrent(latest, photo, item, context)) return;
@@ -1769,12 +1773,11 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
         const detectedSubject = verifiedWater.has('texture') ? 'Wall texture' : roomContext ? 'Overview' : subjectFromEvidence || visibleSubject ||
             (view === 'Overview' || subject === 'Overview' ? 'Overview' : '');
         const { subject: waterSubject, area: resolvedArea } = reviewWater ? waterPhotoIntent({
-            task: photo.fieldCaptureTask, context, subject: detectedSubject, cabinet: photo.fieldCaptureCabinet,
+            task: photo.fieldCaptureTask, context, narrated, subject: detectedSubject, cabinet: photo.fieldCaptureCabinet,
             area: waterPhotoAreas.includes(waterArea) ? waterArea : '', verified: verifiedWater,
             useVisibleSubject: reportedIssue !== issue
         }) : {};
-        const waterLabel = waterSubject || reportedIssue !== issue
-            ? waterRoomPhotoLabel(item, waterSubject, resolvedArea) : locateRoom ? item.label : photo.label;
+        const waterLabel = waterRoomPhotoLabel(item, waterSubject, resolvedArea);
         const measured = !issue && !photo.qualityWarning && foundDownspout &&
             Number.isFinite(downspoutSizeInches) && downspoutSizeInches > 0;
         const prior = latest.notes[key];
@@ -1790,6 +1793,7 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
             downspoutVisible: !!visible || (priorSameArea && prior.downspoutVisible === true),
             downspoutSizeInches: measured ? downspoutSizeInches : null,
             ...(reviewWater ? { waterEvidence: [...verifiedWater], waterSubject, waterTrimChecked: true, waterVerifiedTrim: trim ? [trim] : [],
+                casingDetail: !waterSubject && visibleSubject === 'Door casing' && (waterFraming === 'detail' || view === 'Close-up'),
                 waterArea: resolvedArea } : {}),
             documentedDamage: !issue && Array.isArray(documentedDamage)
                 ? reportedDamage.filter(target => documentedDamage.includes(target)) : []
