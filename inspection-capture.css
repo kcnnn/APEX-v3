@@ -78,11 +78,22 @@ li button { width: 100%; justify-content: flex-start; text-align: left; }
 .opening-actions { display: grid; gap: .5rem; }
 #openingVoice, #openCamera { font-size: 1.12rem; min-height: 58px; border-radius: 17px; gap: .65rem; font-weight: 650; }
 #typeOpeningNote, #typeVoiceNote { background: transparent; color: var(--quiet); }
-#openingTranscript, #savedFieldNotes p, .review-note p { white-space: pre-wrap; overflow-wrap: anywhere; }
+#openingCause {
+    margin: 0 0 1rem;
+    padding: .85rem 1rem .35rem;
+    border-radius: 16px;
+    background: var(--surface);
+    text-align: left;
+}
+#openingCauseHint { margin: 0; color: var(--quiet); font-size: .95rem; }
+#openingCauseHint strong { display: block; font-size: 1rem; color: var(--ink); }
+#useUndetermined { justify-content: space-between; width: 100%; padding-inline: 0; color: var(--active); }
+#useUndetermined::after { content: ''; width: .42rem; height: .42rem; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); margin-right: .25rem; }
+#savedFieldNotes p, .review-note p { white-space: pre-wrap; overflow-wrap: anywhere; }
 #openingFallback { text-align: left; }
 #openingFallback button, #voiceFallback button { background: var(--ink); color: white; }
 #setup:has(#openingFallback:not([hidden])) { padding: 1rem 0; }
-#setup:has(#openingFallback:not([hidden])) :is(.waveform, .example, #openingTranscript, #typeOpeningNote) { display: none; }
+#setup:has(#openingFallback:not([hidden])) :is(.waveform, .example, #typeOpeningNote) { display: none; }
 #setup:has(#openingFallback:not([hidden])) .opening-actions { margin: 1rem 0; }
 #setup:has(#openingFallback:not([hidden])) h1 { margin-top: 0; }
 #openingFallback[data-listening] button, #voiceFallback[data-listening] button, #voiceFallback[data-listening] small { display: none; }

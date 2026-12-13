@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Field capture | APEX</title>
     <link rel="stylesheet" href="apex-ui.css">
-    <link rel="stylesheet" href="inspection-capture.css?v=36">
+    <link rel="stylesheet" href="inspection-capture.css?v=37">
 </head>
 <body>
     <main>
@@ -27,7 +27,10 @@
                 <button id="typeOpeningNote" class="icon edit-icon" type="button" aria-controls="openingFallback" aria-expanded="false">Type opening note</button>
             </div>
             <p id="openingStatus" role="status"></p>
-            <p id="openingTranscript"></p>
+            <div id="openingCause" hidden>
+                <p id="openingCauseHint" role="alert" aria-describedby="useUndetermined"><strong>Add a cause of loss to continue.</strong> If it’s unknown, say or tap this phrase.</p>
+                <button id="useUndetermined" type="button">Other loss. Cause undetermined.</button>
+            </div>
             <form id="openingFallback" hidden>
                 <label for="openingText">Opening note</label>
                 <textarea id="openingText" rows="3" required></textarea>
@@ -214,6 +217,6 @@
     </main>
     <script src="inspection-store.js?v=30"></script>
     <script src="api-config.js?v=9"></script>
-    <script type="module" src="inspection-capture.js?v=77"></script>
+    <script type="module" src="inspection-capture.js?v=78"></script>
 <script type="module" src="apex-offline-register.js?v=2"></script></body>
 </html>

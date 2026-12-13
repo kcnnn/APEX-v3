@@ -2663,14 +2663,24 @@ function openingLoss(transcript) {
     const matches = new Set();
     const patterns = /\b(hail(?:storm)?|wind(?:storm)?|water|flood(?:ing)?|leak(?:s|ing|ed)?|burst pipe|fire|smoke|theft|vandalism|other loss)\b/gi;
     for (const match of transcript.matchAll(patterns)) {
-        const clause = transcript.slice(0, match.index).split(/[,.!?;]|\b(?:but|however|and)\b/i).at(-1);
+        const clause = transcript.slice(0, match.index).split(/[,.!?;\n]|\b(?:but|however|and)\b/i).at(-1);
         if (/\b(?:no|not|without|ruled out|denies)\b/i.test(clause)) continue;
+        // A typed clarification can follow several possible causes in the same note.
+        if (/^other loss[\s,.;:–—-]+cause (?:of loss )?(?:is )?undetermined\b/i.test(transcript.slice(match.index))) {
+            return 'other';
+        }
         if (/^hail/i.test(match[0])) matches.add('hail');
         else if (/^wind/i.test(match[0])) matches.add('wind');
         else if (/^(?:water|flood|leak|burst)/i.test(match[0])) matches.add('water');
         else matches.add('other');
     }
     return matches.size === 1 ? [...matches][0] : '';
+}
+
+function showOpeningCause(show) {
+    ui.openingCause.hidden = !show;
+    if (show) ui.openingText.setAttribute('aria-describedby', 'openingCauseHint useUndetermined');
+    else ui.openingText.removeAttribute('aria-describedby');
 }
 
 function saveOpeningNote(transcript, { previous = '', source = 'speech' } = {}) {
@@ -2682,10 +2692,9 @@ function saveOpeningNote(transcript, { previous = '', source = 'speech' } = {}) 
     if (!loss) {
         session.openingDraft = details;
         persist();
-        ui.openingTranscript.textContent = details;
-        ui.openingStatus.textContent = dictated
-            ? 'Opening note saved. Say the primary loss type, for example, “The reported loss is hail.”'
-            : 'Opening note saved. Add the primary loss type to the note.';
+        ui.openingStatus.textContent = '';
+        showOpeningCause(true);
+        ui.openingCause.scrollIntoView({ block: 'nearest' });
         return;
     }
     if (store.get().id !== recordId) throw new Error('The active claim changed. Reopen field capture.');
@@ -2705,6 +2714,7 @@ function saveOpeningNote(transcript, { previous = '', source = 'speech' } = {}) 
     session.locationWorkflow = 'automatic';
     delete session.openingDraft;
     persist();
+    showOpeningCause(false);
     render();
     ui.openCamera.focus({ preventScroll: true });
 }
@@ -2729,7 +2739,10 @@ function setOpeningListening(listening) {
     showOpeningFallback();
     ui.openingText.readOnly = listening;
     ui.openingFallback.toggleAttribute('data-listening', listening);
-    if (listening) followLiveText(ui.openingText);
+    if (listening) {
+        showOpeningCause(false);
+        followLiveText(ui.openingText);
+    }
 }
 
 // The opening defines the inspection. Share the field recorder's live
@@ -3369,12 +3382,24 @@ for (const amplitude of amplitudes) {
     bar.style.setProperty('--delay', -amplitude * 13 + 'ms');
     waveform.append(bar);
 }
-ui.openingTranscript.textContent = session.openingDraft || '';
 function showOpeningFallback() {
     ui.openingFallback.hidden = false;
     ui.typeOpeningNote.setAttribute('aria-expanded', 'true');
     if (!ui.openingText.value) ui.openingText.value = session.openingDraft || '';
 }
+if (session.openingDraft && !session.loss) {
+    showOpeningFallback();
+    showOpeningCause(true);
+}
+ui.openingText.oninput = () => {
+    if (!ui.openingCause.hidden && openingLoss(ui.openingText.value)) showOpeningCause(false);
+};
+ui.useUndetermined.onclick = () => {
+    if (session.loss || ui.openingText.readOnly) return;
+    try {
+        saveOpeningNote(ui.useUndetermined.textContent, { previous: ui.openingText.value.trim(), source: 'typed' });
+    } catch (error) { ui.openingStatus.textContent = error.message; }
+};
 function setDictationText(editor, text) {
     editor.value = text;
     editor.scrollTop = editor.scrollHeight;
