@@ -1959,7 +1959,12 @@ function refreshVoiceField(refreshHistory = false) {
     if (refreshHistory) voiceFieldSection = undefined;
     if (ui.voiceFallback.parentElement !== ui.captureDock || !ui.voiceText.readOnly ||
         (!cameraDictation && !recording && !stream && !session.activeSection && session.loss !== 'water')) return;
-    const target = cameraNoteRoom(activeItem());
+    // A queued upload can identify a room while a different take is live.
+    // Follow the mic's own section until it stops, including when the same
+    // viewfinder is reused for a photo reminder.
+    const take = recording || cameraDictation;
+    if (!take && recognition && voiceButton === ui.voice) return; // The standalone editor owns its draft.
+    const target = take?.target || cameraNoteRoom(activeItem());
     if (voiceFieldSection !== target.id) {
         voiceFieldSection = target.id;
         voiceFieldHistory = sectionTranscript(target);
@@ -2946,8 +2951,14 @@ function setDictationText(editor, text) {
     editor.scrollTop = editor.scrollHeight;
 }
 
+// WebKit can rewrap a long draft after the camera opens or rotates without
+// delivering another speech event. Leave the editable note's scroll alone.
+new ResizeObserver(() => {
+    if (ui.voiceText.readOnly) ui.voiceText.scrollTop = ui.voiceText.scrollHeight;
+}).observe(ui.voiceText);
+
 function showLiveField() {
-    ui.cameraInfo.before(ui.voiceFallback);
+    if (ui.voiceFallback.parentElement !== ui.captureDock) ui.cameraInfo.before(ui.voiceFallback);
     showVoiceFallback();
     ui.voiceText.readOnly = true;
     ui.voiceText.placeholder = 'Describe what you see…';

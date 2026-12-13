@@ -35,7 +35,8 @@ async function checkViewfinder(browser, url, portrait, landscape) {
         window.SpeechRecognition = class {
             start() {
                 this.onstart();
-                this.onresult({ results: [[{ transcript: 'Here is the overview of the bathroom. There is drywall.' }]] });
+                window.dictate = transcript => this.onresult({ results: [Object.assign([{ transcript }], { isFinal: false })] });
+                window.dictate('Here is the overview of the bathroom. There is drywall.');
             }
             stop() { this.onend(); }
         };
@@ -66,6 +67,17 @@ async function checkViewfinder(browser, url, portrait, landscape) {
     await page.locator('#openingText').fill('Water damage in the bathroom.');
     await page.locator('#openingFallback button').tap();
     await page.locator('#openCamera').tap();
+    const caption = page.locator('#captureDock #voiceText');
+    const longDraft = 'Here is the overview of the bathroom. There is drywall. The baseboard is dry to the touch. ' +
+        'I can see the sink and the toilet. Now here is the door casing on the right.';
+    async function checkLatestWords() {
+        assert.equal(await caption.inputValue(), longDraft);
+        await page.waitForFunction(() => {
+            const field = document.querySelector('#captureDock #voiceText');
+            return field.scrollHeight > field.clientHeight &&
+                Math.abs(field.scrollHeight - field.scrollTop - field.clientHeight) <= 1;
+        }, null, { timeout: 3000 });
+    }
     for (const viewport of [portrait, landscape]) {
         if (viewport === landscape) {
             await page.setViewportSize(landscape);
@@ -97,8 +109,20 @@ async function checkViewfinder(browser, url, portrait, landscape) {
                 return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
             }), id + ' is visible and reachable without scrolling');
         }
-        if (viewport === portrait) await page.locator('#shutter').tap();
+        if (viewport === portrait) {
+            await page.evaluate(text => window.dictate(text), longDraft);
+            await page.locator('#shutter').tap();
+            const box = await caption.boundingBox();
+            assert.ok(box.y >= (await page.locator('#preview').boundingBox()).height &&
+                box.y + box.height <= (await page.locator('#shutter').boundingBox()).y,
+                'live words sit between the viewfinder and the shutter');
+        }
+        await checkLatestWords();
     }
+    // Rewrapping the same partial result must keep its last words on screen.
+    await page.setViewportSize(portrait);
+    await page.evaluate(() => window.rotateFeed(540, 960));
+    await checkLatestWords();
     await page.getByRole('button', { name: 'Stop voice note' }).tap();
     await page.locator('#cameraFollowup').filter({ hasText: /texture/i }).tap();
     await checkCameraOnly(page);
