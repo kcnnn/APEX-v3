@@ -21,6 +21,7 @@ const { chromium } = require('playwright');
                 start() {
                     if (window.speechFailure === 'empty-on-stop' || window.speechFailure === 'native-works') {
                         this.onstart();
+                        this.onaudiostart();
                         return;
                     }
                     if (window.speechFailure === 'partial') {

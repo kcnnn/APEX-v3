@@ -19,7 +19,11 @@ const { chromium } = require('playwright');
             Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' });
             const getMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
             window.audioRequests = 0;
-            navigator.mediaDevices.getUserMedia = constraints => {
+            navigator.mediaDevices.getUserMedia = async constraints => {
+                if (constraints.video && window.awaitPermission) {
+                    await new Promise(resolve => { window.allowCamera = resolve; });
+                    window.awaitPermission = false;
+                }
                 if (constraints.audio) {
                     window.audioRequests++;
                     if (window.speech) throw new Error('Two microphone owners');
@@ -30,6 +34,10 @@ const { chromium } = require('playwright');
             window.SpeechRecognition = window.webkitSpeechRecognition = class {
                 start() {
                     if (window.speech) throw new Error('The previous recognizer still owns the mic');
+                    const preview = document.getElementById('preview');
+                    if (!document.getElementById('capture').hidden) {
+                        window.startedWithFrame = !!preview.srcObject && preview.readyState >= 2 && preview.videoWidth > 0;
+                    }
                     window.speech = this;
                     window.speechStarts++;
                     if (!window.stallStart) this.onstart();
@@ -59,7 +67,13 @@ const { chromium } = require('playwright');
         await say(opening, true);
         assert.equal(await page.locator('#openingText').inputValue(), opening);
         await page.locator('#openingVoice').tap();
+        // On the first visit the permission sheet may still be covering the
+        // page. Starting WebKit speech then can give us start but no audio.
+        await page.evaluate(() => { window.awaitPermission = true; });
         await page.locator('#openCamera').tap();
+        await page.waitForFunction(() => window.allowCamera);
+        assert.equal(await page.evaluate(() => window.speechStarts), 1, 'Wait for camera permission before starting camera speech');
+        await page.evaluate(() => window.allowCamera());
 
         const shutter = page.locator('#shutter:enabled');
         const field = page.locator('#captureDock #voiceText');
@@ -70,10 +84,13 @@ const { chromium } = require('playwright');
             await shutter.waitFor();
             await page.locator('#voice[data-recording]').waitFor();
             await page.waitForFunction(() => window.speech || window.audioRequests, null, { timeout: 4000 });
+            assert.ok(await page.evaluate(() => window.startedWithFrame));
             assert.deepEqual(await page.evaluate(() => [window.speechStarts, window.audioRequests, window.speech?.lang]),
                 [i + 2, 0, 'en-US'], 'Use the working opening recognizer without a second microphone owner');
             const interim = text.slice(0, -1);
             await say(interim, false);
+            assert.equal(await page.locator('#voiceStatus').innerText(), 'Listening…');
+            assert.ok(await field.isVisible());
             assert.equal(await field.inputValue(), [...notes.slice(0, i), interim].join('\n'));
             await shutter.tap();
             await say(text, true);
@@ -130,6 +147,41 @@ const { chromium } = require('playwright');
             return Object.values(record.photos).slice(-2).map(photo => record.observations[photo.fieldCaptureNoteId]?.details);
         }), [fourth, fifth]);
 
+        // WebKit can report start, then never supply audio, speech, error
+        // or end. Recover within this take, including its first shutter tap.
+        await page.reload();
+        await page.locator('#openCamera').tap();
+        await shutter.tap();
+        assert.equal(await page.locator('#voiceStatus').innerText(), 'Waiting for audio…');
+        const video = () => page.locator('#preview').evaluate(el => el.srcObject.getVideoTracks()[0].id);
+        const track = await video();
+        await page.waitForFunction(() => window.speechStarts === 2, null, { timeout: 6500 });
+        await page.evaluate(() => {
+            window.previousSpeech.onresult({ results: [Object.assign([{ transcript: 'Stale words.' }], { isFinal: true })] });
+            window.previousSpeech.onend();
+            window.speech.onaudiostart();
+        });
+        assert.equal(await video(), track);
+        assert.equal(await page.evaluate(() => window.audioRequests), 0);
+        const sixth = 'Here is the bathroom overview.';
+        await say(sixth, false);
+        assert.ok(await field.isVisible() && (await field.inputValue()).endsWith(sixth));
+        await say(sixth, true);
+        await page.locator('#voice').tap();
+        await page.waitForFunction(text => {
+            const record = InspectionStore.get();
+            const latest = Object.values(record.photos).at(-1);
+            return record.observations[latest.fieldCaptureNoteId]?.details === text;
+        }, sixth);
+        assert.doesNotMatch(await field.inputValue(), /Stale words/);
+        // An active mic can be quiet while the inspector frames a shot.
+        await page.locator('#voice:enabled:not([data-recording])').tap();
+        await page.evaluate(() => window.speech.onaudiostart());
+        assert.equal(await page.locator('#voiceStatus').innerText(), 'Listening…');
+        await page.waitForTimeout(4500);
+        assert.equal(await page.evaluate(() => window.speechStarts), 3, 'Quiet is not a stalled mic');
+        await page.locator('#closeCamera').tap();
+
         // No start or error callback at all. The shutter must stay usable.
         await page.reload();
         await page.evaluate(() => { window.stallStart = true; });
@@ -137,6 +189,15 @@ const { chromium } = require('playwright');
         await shutter.waitFor();
         await page.locator('#voiceStatus').filter({ hasText: /mic restarted/i }).waitFor({ timeout: 10000 });
         assert.equal(await page.evaluate(() => window.audioRequests), 1);
+        assert.ok(await shutter.isEnabled());
+
+        // Two starts with no audio must not loop. With live transcription
+        // configured the existing recorder takes over after the single retry.
+        await page.reload();
+        await page.locator('#openCamera').tap();
+        await shutter.waitFor();
+        await page.locator('#voiceStatus').filter({ hasText: /mic restarted/i }).waitFor({ timeout: 14000 });
+        assert.deepEqual(await page.evaluate(() => [window.speechStarts, window.audioRequests]), [2, 1]);
         assert.ok(await shutter.isEnabled());
         assert.deepEqual(errors, []);
     } finally {
