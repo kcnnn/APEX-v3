@@ -37,6 +37,39 @@ export function recordingSegments(result, clean) {
     return segments;
 }
 
+// Speech services can end a segment in the middle of a description. Finish
+// short connected phrases within this take before matching them to shutters.
+// Do this before noise filtering so "not" + "leaking" stays negative.
+export function settledNarration(segments, { cleanDictation, speechContinues }) {
+    const joined = [];
+    for (const segment of segments) {
+        const previous = joined.at(-1);
+        const gap = segment.at - previous?.wordTimes.at(-1);
+        const wordTimes = segment.wordTimes || segment.text.split(/\s+/).map(() => segment.at);
+        if (previous && (!Number.isFinite(gap) || gap <= 2500) && speechContinues(previous.text, segment.text)) {
+            previous.text += ' ' + segment.text;
+            previous.wordTimes.push(...wordTimes);
+        } else {
+            joined.push({ ...segment, wordTimes: [...wordTimes] });
+        }
+    }
+    return joined.flatMap(segment => {
+        const text = cleanDictation(segment.text);
+        if (!text) return [];
+        if (text === segment.text) return [segment];
+        // Discard timestamps belonging to rejected fragments as well.
+        const words = segment.text.split(/\s+/);
+        let offset = 0;
+        const wordTimes = text.split(/\s+/).map(word => {
+            const index = words.indexOf(word, offset);
+            if (index < 0) return segment.at;
+            offset = index + 1;
+            return segment.wordTimes[index];
+        });
+        return [{ text, at: wordTimes[0], wordTimes }];
+    });
+}
+
 // A single speech result can span several subjects, even without punctuation.
 // Keep the original wording and use clock offsets only to place each phrase.
 const transition = /(?<=[.!?;])\s+|(?<!\band)\s+(?=(?:and\s+)?(?:here['’]s|here (?:is|are)|there['’]s|this is|(?:now|next)(?= (?:I|we|the)\b))\b)/i;

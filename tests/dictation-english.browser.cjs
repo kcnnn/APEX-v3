@@ -61,6 +61,15 @@ const { chromium } = require('playwright');
         await mic.click();
         await page.locator('#savedFieldNotes').getByText(expected, { exact: true }).waitFor();
 
+        // A restart that returns only stray syllables must not save a new
+        // observation or duplicate the existing room history.
+        await mic.click();
+        for (const fragment of ['now', 'hosd', 'not', 'cas w', 'a a a']) await say(fragment);
+        await mic.click();
+        assert.deepEqual(await page.evaluate(() => Object.values(InspectionStore.get().observations)
+            .map(note => note.details)), [opening, expected]);
+        assert.equal(await field.inputValue(), expected);
+
         // An entirely unusable restart cannot duplicate or overwrite the English note.
         await mic.click();
         await say('嗯。はい、そうです。');

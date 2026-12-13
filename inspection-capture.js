@@ -1,5 +1,5 @@
 import { startVoicePreview, transcriptionForm, englishTranscription } from './inspection-voice-preview.js?v=12';
-import { recordingSegments, matchNarration } from './inspection-narration.js?v=4';
+import { recordingSegments, settledNarration, matchNarration } from './inspection-narration.js?v=5';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
 import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, drawerCandidate, drawerArea, drawerFeatures, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=19';
 import { downspoutMaterialRecorded, downspoutPaintRecorded, elevationEdgeImages } from './inspection-downspout-evidence.js';
@@ -2065,6 +2065,7 @@ function refreshVoiceField(refreshHistory = false) {
 }
 
 function holdVoicePreview(target, text) {
+    text = store.cleanDictation(text);
     if (!text) return undefined;
     const preview = { section: target.id, text };
     queuedVoicePreviews.add(preview);
@@ -2113,16 +2114,16 @@ function recordingTranscript(result, timed) {
     if (timed && (hasSegments || (Array.isArray(result.words) && result.words.length))) {
         // Keep the original timestamps. Rebuild the room context from the
         // accepted words so an ignored segment cannot influence another shot.
-        const segments = recordingSegments(hasSegments ? {
+        const segments = settledNarration(recordingSegments(hasSegments ? {
             words: result.words, segments: result.segments.filter(englishTranscription)
         } : {
             words: result.words, segments: [{ start: 0, text: result.text }]
-        }, store.cleanFieldTranscript);
+        }, store.cleanFieldTranscript), store);
         // A missing clock must never drop accepted words from the room note.
         return { text: segments.map(segment => segment.text).join(' '), segments };
     }
     if (typeof result.text !== 'string') throw new Error('Missing transcription.');
-    const text = store.cleanFieldTranscript(result.text);
+    const text = store.cleanDictation(result.text);
     return { text, segments: timed && text ? [{ text }] : [] };
 }
 
@@ -2483,7 +2484,11 @@ function narratedPhotoLabel(item, transcript, cabinet) {
 
 function sectionTranscript(room, record = store.get()) {
     return Object.values(record.observations).filter(note => note.fieldCaptureShot === room?.id && note.details?.trim())
-        .map(note => note.details.trim()).join('\n');
+        .map((note, index, notes) => {
+            const previous = notes[index - 1];
+            const continuation = note.dictated && previous?.dictated && store.speechContinues(previous.details, note.details);
+            return (index ? continuation ? ' ' : '\n' : '') + note.details.trim();
+        }).join('');
 }
 
 function cameraNoteRoom(target) {
@@ -2525,7 +2530,7 @@ function startCameraDictation(target, { restart = false, microphoneRequest } = {
 // over provisional text. Never copy the note field itself (it includes history).
 function recoverVoiceText(target, liveText, shots, batch, message, segments = []) {
     if (store.get().id !== recordId) return;
-    const text = store.cleanFieldTranscript(liveText);
+    const text = store.cleanDictation(liveText);
     if (!text) {
         if (cameraNoteRoom(activeItem()).id === target.id) {
             setQueuedVoiceStatus(message || 'No words captured. Tap the mic to try again.');
@@ -2536,7 +2541,7 @@ function recoverVoiceText(target, liveText, shots, batch, message, segments = []
         if (shots?.length) {
             // An untimed preview can identify a single shot, but cannot reliably
             // distinguish details across several different photos.
-            const timed = !segments.length && shots.length === 1 ? [{ at: shots[0].at, text }] : segments;
+            const timed = !segments.length && shots.length === 1 ? [{ at: shots[0].at, text }] : settledNarration(segments, store);
             saveCameraNarration(shots, timed, target, undefined, text);
         } else {
             saveVoiceNote(text, target, true, undefined, batch);
@@ -2578,8 +2583,9 @@ function finishCameraDictation() {
         return;
     }
     try {
-        saveCameraNarration(shots, segments, target);
-        ui.voiceStatus.textContent = 'Voice note saved.';
+        const accepted = settledNarration(segments, store);
+        if (accepted.length) saveCameraNarration(shots, accepted, target);
+        ui.voiceStatus.textContent = accepted.length ? 'Voice note saved.' : noSpeechMessage;
         refreshVoiceField(true);
         render();
     } catch (error) {
@@ -2767,7 +2773,9 @@ async function recordOpening(restarting = false) {
             if (openingRecording !== job) return;
             releaseOpeningRecorder();
             if (!text) {
-                ui.openingStatus.textContent = job.previewText
+                const draft = store.cleanDictation(job.previewText);
+                showText(draft);
+                ui.openingStatus.textContent = draft
                     ? 'Check the draft below and tap Use this note.'
                     : 'No transcript received. Try dictation again or type the note.';
                 return;
@@ -3131,12 +3139,13 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
             }
             releaseEditor();
             setVoiceState(button, 'idle');
-            if (draft && (stopRequested || transcript === draft) && !permissionBlocked) {
-                setDictationText(ui.openingText, withOpeningDraft(draft));
-                try { save(draft, { previous: openingDraft }); }
+            const accepted = store.cleanDictation(draft);
+            setDictationText(ui.openingText, withOpeningDraft(accepted));
+            if (accepted && (stopRequested || transcript === draft) && !permissionBlocked) {
+                try { save(accepted, { previous: openingDraft }); }
                 catch (error) { status.textContent = error.message; }
             } else {
-                status.textContent = draft ? 'Check the draft below and tap Use this note.'
+                status.textContent = accepted ? 'Check the draft below and tap Use this note.'
                     : permissionBlocked ? speechError
                         : 'No words received. Tap Opening note and use your keyboard’s microphone or type.';
             }
@@ -3154,6 +3163,16 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
         }
         releaseEditor();
         if (stopRequested && draft) transcript = draft;
+        if (draft) {
+            draft = store.cleanDictation(draft);
+            transcript = store.cleanDictation(transcript);
+            if (!draft && !transcript) {
+                setDictationText(ui.voiceText, startingText);
+                setVoiceState(button, 'idle');
+                status.textContent = noSpeechMessage;
+                return;
+            }
+        }
         if (transcript) {
             setVoiceState(button, 'idle');
             try {
@@ -3441,7 +3460,7 @@ ui.voiceFallback.onsubmit = event => {
         const original = store.get().observations[editingFieldNoteId];
         const target = clarifyingLocation || original?.fieldCaptureBatch ? automatic : lockSection(activeItem());
         const batch = original?.fieldCaptureBatch || fieldNoteBatch || (target === automatic ? ensurePhotoBatch() : undefined);
-        saveVoiceNote(note, target, original?.dictated || false, original, batch);
+        saveVoiceNote(note, target, false, original, batch);
         editingFieldNoteId = undefined;
         fieldNoteBatch = undefined;
         clarifyingLocation = false;

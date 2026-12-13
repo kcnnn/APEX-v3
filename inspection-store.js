@@ -155,16 +155,73 @@ function cleanFieldTranscript(text) {
     return /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : '';
 }
 
-function cleanSavedSpeech(note) {
-    if (note?.audioPreview) note.audioPreview = cleanFieldTranscript(note.audioPreview);
+// Apply this only to complete speech fragments. The recognizer also supplies
+// individual words for timing, including essential words such as "not".
+function strayDictation(text) {
+    const phrase = text.trim().replace(/[.!?,;…]+$/, '').trim();
+    if (!phrase) return true;
+    // Keep readings, abbreviations, names and short findings such as Dry or Wet.
+    if (!/^[a-z ,]+$/i.test(phrase) || /\b[A-Z]{2,}\b|\s[A-Z]$/.test(phrase)) return false;
+    const words = phrase.toLowerCase().split(/[, ]+/);
+    const filler = /^(?:u+h+|u+m+|a+h+|h+m+|m+h*m+|er+|okay|ok|yeah|now|so|a|an|the|and|then|not)$/;
+    if (words.every(word => filler.test(word))) return true;
+    if (words.length > 1 && words.every(word => /^(?:got|blah)$/.test(word))) return true;
+    // Isolated clipped syllables can arrive separately or in a single burst
+    // at the end of a recording. Never remove a word from a useful sentence.
+    const clipped = /^(?:[a-z]{1,3}(?:sd|td|kd|tg|gd)|[bcdfghjklmnpqrstvwxz]{4,})$/;
+    const pieces = words.filter(word => !filler.test(word));
+    for (let i = 0; i < pieces.length; i++) {
+        if (clipped.test(pieces[i])) continue;
+        if (/^[a-z]{2,3}$/.test(pieces[i]) && !/^(?:dry|wet|bed|fan|pex|tub|ac|no)$/.test(pieces[i]) &&
+            /^[bcdfghjklmpqrtvwxz]$/.test(pieces[i + 1])) {
+            i++;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+function speechContinues(before, after) {
+    if (!before || typeof after !== 'string' || !after || /[.!?;]$/.test(before) ||
+        /^(?:here['’]s|here (?:is|are)|this is|these are|now I|next I)\b/i.test(after)) return false;
+    if (strayDictation(before) && !/^(?:not|an?|the)$/i.test(before)) return false;
+    if (strayDictation(after) && !/^not$/i.test(after)) return false;
+    if (/\b(?:the|an?|under|underneath|of|is|are|was|were|has|have|no|not|without|doesn['’]t|isn['’]t)$/i.test(before)) return true;
+    if (/\bwater$/i.test(before) && /^(?:supply|line|loss|damage|leak|meter)\b/i.test(after)) return true;
+    if (/\bsupply$/i.test(before) && /^(?:lines?|hoses?)\b/i.test(after)) return true;
+    return /\b(?:reads?|measures?|reading|measurement)$/i.test(before) && /^\d/.test(after);
+}
+
+function cleanDictation(text, following = '') {
+    const cleaned = cleanFieldTranscript(text);
+    const phrases = cleaned.split(/(?<=[.!?;])\s+|[\r\n]+/);
+    const accepted = phrases.filter((part, i) => !strayDictation(part) ||
+        speechContinues(part, phrases[i + 1] || following));
+    const result = accepted.length === phrases.length ? cleaned : accepted.join(' ').trim();
+    // Some recognizers flatten all segments into one unpunctuated line.
+    // Trim a trailing stammer and adjacent noise, stopping at real words.
+    if (!/\b([a-z])(?:[ ,]+\1){2,}[.!?]*$/i.test(result)) return result;
+    const words = result.split(/\s+/);
+    let end = words.length;
+    for (let i = words.length - 3; i >= Math.max(0, words.length - 12); i--) {
+        if (strayDictation(words.slice(i).join(' '))) end = i;
+    }
+    return words.slice(0, end).join(' ');
+}
+
+function cleanSavedSpeech(note, following) {
+    if (note?.audioPreview) note.audioPreview = cleanDictation(note.audioPreview);
     if (!note?.dictated || typeof note.details !== 'string') return;
-    const details = englishSpeech(note.details);
+    const captured = note.fieldCaptureShot || note.id === 'field-capture-opening';
+    const next = following?.dictated && following.fieldCaptureShot === note.fieldCaptureShot ? following.details : '';
+    const details = captured ? cleanDictation(note.details, next) : englishSpeech(note.details);
     if (details === note.details) return;
     // Retain the original on this device. Only cleaned text goes into the
     // field, photo context and report.
     note.originalDictation ??= note.details;
     note.details = cleanFieldTranscript(details);
-    if (!note.details && note.audioKey) {
+    if (!note.details && note.audioKey && note.audioPending) {
         note.audioPending = false;
         note.audioNeedsReview = true;
     }
@@ -191,8 +248,9 @@ function readInspectionRecord() {
         for (const section of namedSections) section.label = captureRoomLabel(section.label);
         const namedWaterRooms = new Set(namedSections.filter(section => section.waterRoom).map(section => section.id));
         cleanSavedSpeech(record.notes?.fieldDraft);
-        for (const note of Object.values(record.observations)) {
-            cleanSavedSpeech(note);
+        const observations = Object.values(record.observations);
+        for (const [index, note] of observations.entries()) {
+            cleanSavedSpeech(note, observations[index + 1]);
             if (typeof note.location === 'string' && (namedWaterRooms.has(note.fieldCaptureShot) || note.fieldCaptureShot?.startsWith('water-'))) {
                 note.location = captureRoomLabel(note.location);
             }
@@ -399,6 +457,8 @@ window.InspectionStore = {
         return 'ignoredPhotoWarning:' + JSON.stringify([photo.revision || id, kind]);
     },
     cleanFieldTranscript,
+    cleanDictation,
+    speechContinues,
     getForReport() {
         // Omit unconfirmed speech and original, unfiltered text from the report copy.
         const record = readCaptionedRecord();
