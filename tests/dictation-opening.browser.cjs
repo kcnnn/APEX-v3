@@ -12,7 +12,6 @@ const { chromium } = require('playwright');
         page.on('pageerror', error => errors.push(error.message));
         await page.addInitScript(() => {
             Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' });
-            localStorage.setItem('chatgpt_api_key', 'sk-test');
             const getMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
             window.mics = 0;
             navigator.mediaDevices.getUserMedia = async options => {
@@ -101,7 +100,10 @@ const { chromium } = require('playwright');
         // with an API key and a browser that omits the end callback.
         await page.evaluate(() => { window.missingStart = false; });
         await mic.tap();
-        await page.evaluate(() => window.speech.onerror({ error: 'not-allowed' }));
+        await page.evaluate(() => {
+            localStorage.setItem('chatgpt_api_key', 'sk-test');
+            window.speech.onerror({ error: 'not-allowed' });
+        });
         await status.filter({ hasText: /blocked/i }).waitFor({ timeout: 4000 });
         assert.deepEqual(await counters(), [3, 0]);
         assert.ok(await text.isEditable() && await mic.isEnabled());
@@ -110,8 +112,12 @@ const { chromium } = require('playwright');
         // recorder and keep using that path in the camera after reload.
         await page.route('https://api.openai.com/v1/audio/transcriptions', route =>
             route.fulfill({ json: { text: 'Water loss in the kitchen.' } }));
+        await page.evaluate(() => localStorage.removeItem('chatgpt_api_key'));
         await mic.tap();
-        await page.evaluate(() => window.speech.onerror({ error: 'network' }));
+        await page.evaluate(() => {
+            localStorage.setItem('chatgpt_api_key', 'sk-test');
+            window.speech.onerror({ error: 'network' });
+        });
         await page.waitForFunction(() => window.mics === 1, null, { timeout: 4000 });
         await status.filter({ hasText: /mic restarted|transcrib/i }).waitFor();
         await page.waitForTimeout(400);

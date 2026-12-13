@@ -22,6 +22,7 @@ const mobileContext = require('./dictation-browser.cjs');
             window.SpeechRecognition = undefined;
             window.webkitSpeechRecognition = class {
                 start() {
+                    (window.sessions ||= []).push(this);
                     window.speech = this;
                     this.onstart();
                     this.onaudiostart?.();
@@ -127,6 +128,26 @@ const mobileContext = require('./dictation-browser.cjs');
         const words = await page.evaluate(() => Object.values(InspectionStore.get().observations).map(n => n.details).join(' '));
         assert.equal(words.replace(/\s+/g, ' '),
             'Water loss in the bathroom. Leaking supply line. Bathroom overview. Here is the vanity.');
+
+        // With no transcription key the opening recognizer can announce
+        // audio twice without sending a word. Never leave Stop on screen
+        // indefinitely, lose the typed prefix or restart a third time.
+        await page.locator('#closeCamera').tap();
+        await page.evaluate(() => localStorage.clear());
+        await page.reload();
+        await page.locator('#typeOpeningNote').tap();
+        const editor = page.locator('#openingText');
+        await editor.fill('Reported this morning.');
+        await opening.tap();
+        await page.locator('#openingStatus').filter({ hasText: /keyboard/ }).waitFor({ timeout: 11000 });
+        assert.deepEqual(await page.evaluate(() => window.sessions.map(s => s.continuous)), [true, false]);
+        assert.equal(await editor.inputValue(), 'Reported this morning.');
+        assert.ok(await editor.isEditable() && await opening.isEnabled());
+        await opening.tap();
+        await say('Water loss in the bathroom.');
+        await checkText('openingText', 'Reported this morning.\nWater loss in the bathroom.');
+        await opening.tap();
+        await page.locator('#openCamera').waitFor();
         assert.deepEqual(errors, []);
     } finally {
         await browser.close();

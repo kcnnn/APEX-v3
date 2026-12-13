@@ -160,7 +160,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                     blocked = [401, 403, 429].includes(response.status);
                     if (!blocked) throw new Error('Live transcription failed');
                     onStatus(response.status === 429 ? 'Recording · Transcription rate limit reached'
-                        : 'Recording · Check your OpenAI key', 'Audio will be saved on this device.');
+                        : 'Recording · Check your OpenAI key', 'Audio will be saved on this device.', blocked);
                     return;
                 }
                 const text = window.InspectionStore.cleanFieldTranscript((await response.json()).text);

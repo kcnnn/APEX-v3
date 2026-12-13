@@ -1,4 +1,4 @@
-import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=9';
+import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=10';
 import { recordingSegments, matchNarration } from './inspection-narration.js?v=3';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
 import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=18';
@@ -2238,6 +2238,10 @@ function stopCameraAudioBackup(camera) {
     }
 }
 
+function micLevel(level) {
+    return Math.min(5, Math.round(1.5 * Math.log2(1 + level * 1000))) + 'px';
+}
+
 async function recordOfflineVoice(target, batch, { camera = false, microphoneRequest, restart = false, previousShots } = {}) {
     if (recording) return;
     const job = { target, stopped: false, cameraShots: camera ? previousShots || [] : undefined };
@@ -2256,7 +2260,7 @@ async function recordOfflineVoice(target, batch, { camera = false, microphoneReq
         ui.voiceText.placeholder = hint;
     }, level => {
         if (recording !== job || job.stopped) return;
-        ui.voiceStatus.style.setProperty('--mic-level', Math.min(5, Math.round(1.5 * Math.log2(1 + level * 1000))) + 'px');
+        ui.voiceStatus.style.setProperty('--mic-level', micLevel(level));
     });
     recording = job;
     setVoiceState(ui.voice, 'active');
@@ -2636,6 +2640,11 @@ async function recordOpening(restarting = false) {
     const previous = ui.openingText.value.trim();
     const job = openingRecording = { stopped: false };
     const current = () => openingRecording === job && !job.stopped;
+    const canSwitch = !restarting && !!SpeechRecognition;
+    function useBrowserSpeech() {
+        releaseOpeningRecorder();
+        startVoice(ui.openingVoice, ui.openingStatus, saveOpeningNote, showOpeningFallback, undefined, { afterRecorder: true });
+    }
     const showText = text => setDictationText(ui.openingText, [previous, text].filter(Boolean).join('\n'));
     setVoiceState(ui.openingVoice, 'active');
     ui.openingStatus.textContent = 'Starting microphone…';
@@ -2643,9 +2652,19 @@ async function recordOpening(restarting = false) {
         if (!current()) return;
         job.previewText = text;
         showText(text);
-    }, message => {
-        if (current()) ui.openingStatus.textContent = message;
+    }, (message, _hint, blocked) => {
+        if (!current()) return;
+        ui.openingStatus.textContent = message;
+        // An expired key or quota error must not leave an empty recording
+        // running. Release its track before starting the other service.
+        if (blocked && canSwitch && !job.previewText && job.recorder) {
+            job.switchToSpeech = true;
+            stopRecorder(job);
+        }
+    }, level => {
+        if (current()) ui.openingStatus.style.setProperty('--mic-level', micLevel(level));
     });
+    if (!job.preview && canSwitch) return useBrowserSpeech();
     try {
         const microphone = job.microphone = await navigator.mediaDevices.getUserMedia({ audio: true });
         if (!current()) {
@@ -2654,6 +2673,7 @@ async function recordOpening(restarting = false) {
         }
         startRecorder(job, microphone, async audio => {
             if (openingRecording !== job) return;
+            if (job.switchToSpeech && !job.stopped) return useBrowserSpeech();
             job.stopped = true;
             setVoiceState(ui.openingVoice, 'finishing');
             ui.openingStatus.textContent = 'Transcribing opening note…';
@@ -2676,14 +2696,17 @@ async function recordOpening(restarting = false) {
             try { saveOpeningNote(text, { previous, source: 'recorder' }); }
             catch (error) { ui.openingStatus.textContent = error.message; }
         });
+        ui.openingStatus.toggleAttribute('data-meter', !!job.preview);
         ui.openingStatus.textContent = restarting ? 'Mic restarted. Repeat the opening note.'
-            : job.preview ? 'Listening…' : 'Recording. Tap Stop to transcribe.';
+            : job.preview ? 'Recording · Waiting for speech' : 'Recording. Tap Stop to transcribe.';
     } catch (error) {
         job.preview?.stop();
         job.microphone?.getTracks().forEach(track => track.stop());
         if (openingRecording !== job) return;
+        const denied = ['NotAllowedError', 'SecurityError', 'PermissionDeniedError'].includes(error.name);
+        if (!denied && canSwitch && current()) return useBrowserSpeech();
         releaseOpeningRecorder();
-        ui.openingStatus.textContent = error.name === 'NotAllowedError'
+        ui.openingStatus.textContent = denied
             ? 'Microphone blocked. Allow microphone access for this site and try again.'
             : 'Could not start the microphone. Try again or type the note.';
     }
@@ -2691,6 +2714,8 @@ async function recordOpening(restarting = false) {
 
 function releaseOpeningRecorder() {
     openingRecording = undefined;
+    ui.openingStatus.removeAttribute('data-meter');
+    ui.openingStatus.style.removeProperty('--mic-level');
     setOpeningListening(false);
     setVoiceState(ui.openingVoice, 'idle');
     refreshOpeningAvailability();
@@ -2714,11 +2739,13 @@ function setVoiceState(button, state) {
 function startVoice(button, status, save, onUnavailable, camera, continuation = {}) {
     if (recognition || openingRecording || !SpeechRecognition) return;
     const fieldDictation = button === ui.voice;
+    // Never bounce back to a failed recorder during the same tap.
+    const canRecordOpening = () => !continuation.afterRecorder && openingRecorderAvailable();
     let speech;
     try { speech = new SpeechRecognition(); }
     catch (error) {
         if (fieldDictation) throw error;
-        if (error.name !== 'NotAllowedError' && openingRecorderAvailable()) return void recordOpening();
+        if (error.name !== 'NotAllowedError' && canRecordOpening()) return void recordOpening(true);
         setVoiceState(button, 'idle');
         setOpeningListening(false);
         status.textContent = 'Speech recognition unavailable. Check microphone access or type the note.';
@@ -2729,7 +2756,10 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
     stopRequested = false;
     let speechError = '';
     speech.lang = 'en-US';
-    speech.continuous = true;
+    // If WebKit's continuous service never supplied words, give its
+    // single-utterance mode one try. Keep the same opening draft.
+    const singlePhrase = !fieldDictation && isAppleDevice() && continuation.retried;
+    speech.continuous = !singlePhrase;
     speech.interimResults = true;
     const startingText = camera?.transcript || (fieldDictation && !camera ? continuation.prefix ?? ui.voiceText.value.trim() : '');
     const wordTimes = [];
@@ -2826,7 +2856,13 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
         if (hasWords()) showSpeechState('words', 'Live dictation');
         else showSpeechState('waiting', 'Mic on · Waiting for words');
         if (camera?.backup?.preview) return;
-        if (continuation.retriedWords) {
+        if (!fieldDictation && !hasWords()) {
+            if (continuation.retried) showSpeechState('waiting', 'Trying again. Please repeat the opening.');
+            else if (continuation.afterRecorder) showSpeechState('waiting', 'Switched to browser dictation. Please repeat the opening.');
+            // Acknowledge audio startup separately from receiving text.
+            // Even the retry must release a recognizer that never responds.
+            expectSpeechEvent(continuation.retried ? 4000 : 2800, 'first-words');
+        } else if (continuation.retriedWords) {
             showSpeechState('waiting', 'No words yet. Try speaking again.');
         } else if (!hasWords() || continuation.buffered) {
             expectSpeechEvent(5000, 'first-words');
@@ -2984,15 +3020,15 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
         }
         // An internal phrase boundary is not the inspector pressing Stop.
         // Keep the opening or standalone field and save only the whole take.
-        if (flushingPhrase && !stopRequested && !permissionBlocked && draft && (!errorCode || noWords)) {
+        if ((flushingPhrase || singlePhrase) && !stopRequested && !permissionBlocked && draft && (!errorCode || noWords)) {
             startVoice(button, status, save, onUnavailable, undefined, {
-                prefix: fieldDictation ? startingText : openingDraft, words: draft, buffered: !awaitingWords
+                prefix: fieldDictation ? startingText : openingDraft, words: draft, buffered: !awaitingWords,
+                afterRecorder: continuation.afterRecorder
             });
             return;
         }
-        if (noWords && !draft) {
-            if (!fieldDictation && openingRecorderAvailable()) return void recordOpening(true);
-            if (fieldDictation && openingRecorderAvailable() && !clarifyingLocation && !startingText) {
+        if (fieldDictation && noWords && !draft) {
+            if (openingRecorderAvailable() && !clarifyingLocation && !startingText) {
                 return void recordOfflineVoice(activeItem(), fieldNoteBatch, { camera: !!stream, restart: true });
             }
             if (!continuation.retriedWords) {
@@ -3004,11 +3040,11 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
             // A silent first start can be transient. Retry the browser once
             // after it releases the mic. Never restart a stopped or denied mic.
             if (!draft && !stopRequested && !permissionBlocked) {
-                if (!continuation.retried && (!errorCode || ['no-input', 'no-speech', 'timeout', 'aborted'].includes(errorCode))) {
-                    startVoice(button, status, save, onUnavailable, undefined, { retried: true });
+                if (!continuation.retried && (noWords || !errorCode || ['no-input', 'no-speech', 'timeout', 'aborted'].includes(errorCode))) {
+                    startVoice(button, status, save, onUnavailable, undefined, { retried: true, afterRecorder: continuation.afterRecorder });
                     return;
                 }
-                if (openingRecorderAvailable()) {
+                if (canRecordOpening()) {
                     void recordOpening(true);
                     return;
                 }
@@ -3021,7 +3057,8 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
                 catch (error) { status.textContent = error.message; }
             } else {
                 status.textContent = draft ? 'Check the draft below and tap Use this note.'
-                    : speechError || 'No words received. Try dictation again or type the note.';
+                    : permissionBlocked ? speechError
+                        : 'No words received. Tap Opening note and use your keyboard’s microphone or type.';
             }
             return;
         }
@@ -3169,8 +3206,13 @@ function bindDictation(button, status, save, onUnavailable) {
             }
             return;
         }
-        if (button === ui.openingVoice && (!SpeechRecognition || session.openingRecorder)) {
-            if (openingRecorderAvailable()) return void recordOpening();
+        // On iPhone native speech may claim the mic but supply no words.
+        // Start the preview and recorder in the tap itself, so they receive
+        // the first phrase and WebKit can unlock Web Audio immediately.
+        if (button === ui.openingVoice) {
+            if (openingRecorderAvailable() && (!SpeechRecognition || session.openingRecorder || isAppleDevice())) {
+                return void recordOpening();
+            }
             if (!SpeechRecognition) return refreshOpeningAvailability();
         }
         if (button === ui.voice) {

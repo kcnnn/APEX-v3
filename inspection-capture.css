@@ -367,6 +367,7 @@ main:has(#captureDock[data-live]) > :is(.app-bar, #appUpdate) { display: none; }
     box-shadow: 0 1px 8px #0002;
 }
 [data-live] #cameraFollowup::before { color: var(--accent); }
+#setup:has(#openingVoice[data-recording]) #openingStatus[data-meter]::before,
 [data-live]:has(#voice[data-recording]) #voiceStatus:not(:empty)::before {
     content: ""; display: inline-block; width: 7px; height: 7px; margin-right: .42rem; border-radius: 50%; background: #ff6069;
     box-shadow: 0 0 0 var(--mic-level, 0px) rgb(255 96 105 / 35%);

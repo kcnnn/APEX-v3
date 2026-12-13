@@ -13,7 +13,6 @@ const mobileContext = require('./dictation-browser.cjs');
             const errors = [];
             page.on('pageerror', error => errors.push(error.message));
             await page.addInitScript(() => {
-                localStorage.setItem('chatgpt_api_key', 'sk-test');
                 Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' });
                 window.owners = [];
                 // Some Linux WebKit builds lack the final file encoder. Keep
@@ -99,6 +98,8 @@ const mobileContext = require('./dictation-browser.cjs');
             }, opening);
             assert.equal(await page.locator('#openingText').inputValue(), opening);
             await openingMic.tap();
+            // Configure transcription after a successful browser-only opening.
+            await page.evaluate(() => localStorage.setItem('chatgpt_api_key', 'sk-test'));
             await page.locator('#openCamera').tap();
             const mic = page.locator('#voice[data-recording]');
             const shutter = page.locator('#shutter:enabled');

@@ -9,7 +9,6 @@ const { chromium } = require('playwright');
     try {
         const page = await browser.newPage({ viewport: { width: 390, height: 740 }, isMobile: true, hasTouch: true });
         await page.addInitScript(() => {
-            localStorage.setItem('chatgpt_api_key', 'sk-test');
             Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' });
             window.SpeechRecognition = window.webkitSpeechRecognition = class {
                 start() { window.speech = this; this.onstart(); }
@@ -37,6 +36,8 @@ const { chromium } = require('playwright');
         await say('Water loss at this property.', true);
         await page.locator('#openingVoice').tap();
 
+        // Configure transcription after a successful browser-only opening.
+        await page.evaluate(() => localStorage.setItem('chatgpt_api_key', 'sk-test'));
         // No room was named at the opening. Queue the first take offline.
         await page.context().setOffline(true);
         await page.locator('#openCamera').tap();

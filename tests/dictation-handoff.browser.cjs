@@ -15,7 +15,6 @@ const { chromium } = require('playwright');
         page.on('pageerror', error => errors.push(error.message));
         await page.route('https://api.openai.com/**', route => route.fulfill({ status: 503 }));
         await page.addInitScript(() => {
-            localStorage.setItem('chatgpt_api_key', 'sk-test');
             Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' });
             const getMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
             window.audioRequests = 0;
@@ -67,6 +66,8 @@ const { chromium } = require('playwright');
         await say(opening, true);
         assert.equal(await page.locator('#openingText').inputValue(), opening);
         await page.locator('#openingVoice').tap();
+        // Configure transcription after a successful browser-only opening.
+        await page.evaluate(() => localStorage.setItem('chatgpt_api_key', 'sk-test'));
         // On the first visit the permission sheet may still be covering the
         // page. Starting WebKit speech then can give us start but no audio.
         await page.evaluate(() => { window.awaitPermission = true; });
