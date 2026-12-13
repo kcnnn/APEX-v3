@@ -23,6 +23,18 @@ function waveFile(samples, sampleRate) {
     return new Blob([buffer], { type: 'audio/wav' });
 }
 
+// Boost a quiet phrase on the joined preview copy only. Leave the recorder
+// and the timestamped recovery buffers at their original levels.
+function previewPhrase(samples) {
+    let peak = 0;
+    for (const sample of samples) peak = Math.max(peak, Math.abs(sample));
+    if (peak > 0 && peak < 0.08) {
+        const gain = Math.min(32, 0.08 / peak);
+        for (let i = 0; i < samples.length; i++) samples[i] *= gain;
+    }
+    return samples;
+}
+
 // Use the same language for live previews, saved audio and timed camera clips.
 export function transcriptionForm(file, filename, timed = false) {
     const form = new FormData();
@@ -54,7 +66,10 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
     let stopped = false;
     let usingFallback = false;
     let blocked = false;
-    let lastInput, lastSpeech;
+    let lastInput, lastSignal;
+    let reconnected = false;
+    let missingSignal = false;
+    let noiseFloor = 0.002;
     let backup = [];
     let backupLength = 0;
     let audibleInput = false;
@@ -81,8 +96,10 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
     const ready = prepareWorklet();
     function disconnect() {
         if (!processor) return;
-        if (processor.port) processor.port.onmessage = null;
-        else processor.onaudioprocess = null;
+        if (processor.port) {
+            processor.port.onmessage = null;
+            processor.onprocessorerror = null;
+        } else processor.onaudioprocess = null;
         source?.disconnect();
         processor.disconnect();
         processor = undefined;
@@ -157,6 +174,9 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
     function receive(samples) {
         if (stopped || !samples.length) return;
         lastInput = performance.now();
+        // A frame can already be queued when the track is muted. Keep
+        // the time offset without treating those samples as new speech.
+        if (track.muted) samples = new Float32Array(samples.length);
         // Preserve silence for timestamp alignment if the recorder returns
         // zero bytes. Bound this copy even when the recorder never responds.
         if (backup) {
@@ -168,14 +188,26 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
         for (const sample of samples) energy += sample * sample;
         const level = Math.sqrt(energy / samples.length);
         onLevel(level);
-        // Measure short frames so a quiet room name isn't averaged away by
-        // the silence before and after it. Ignore isolated clicks.
-        if (level >= 0.002) {
+        if (level > 0) {
+            lastSignal = lastInput;
+            if (missingSignal && !blocked && !request) {
+                missingSignal = false;
+                onStatus(passages.length ? 'Live dictation' : 'Listening…', 'Describe what you see…');
+            }
+        }
+        // In a quiet room, speech may be well below the usual 0.002 RMS.
+        // Listen for a sustained rise above the room's background level.
+        const threshold = Math.max(0.00035, Math.min(0.002, noiseFloor * 2));
+        // Follow a steady hum slowly, but adjust to a quieter room immediately.
+        noiseFloor = Math.min(level, noiseFloor * 0.95 + level * 0.05);
+        if (level >= threshold) {
             voiced += samples.length;
             quiet = 0;
-            lastSpeech = lastInput;
             if (voiced >= rate * 0.12) audibleInput = true;
-        } else quiet += samples.length;
+        } else {
+            quiet += samples.length;
+            if (quiet >= rate * 0.2 && voiced < rate * 0.12) voiced = 0;
+        }
         if (blocked || flushed) return;
         parts.push(samples);
         length += samples.length;
@@ -186,7 +218,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
         if (length < rate * (passages.length ? 2.5 : 1.6) && !(phraseEnd && length >= rate)) return;
         if (voiced >= rate * 0.12) {
             if (queued.length === 2) queued.shift();
-            queued.push(join(parts));
+            queued.push(previewPhrase(join(parts)));
             void transcribe();
         }
         parts = [];
@@ -224,17 +256,31 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                 document.addEventListener('click', resume);
                 resume();
                 source = audio.createMediaStreamSource(microphone);
-                lastInput = lastSpeech = performance.now();
+                lastInput = lastSignal = performance.now();
                 watchdog = setInterval(() => {
                     if (stopped || flushed) return;
                     const now = performance.now();
                     resume();
-                    if (now - lastInput > 1400 && !usingFallback && audio.createScriptProcessor) useFallback();
-                    if (blocked || request) return;
-                    if (track.muted || now - lastInput > 3000) {
-                        onStatus('Recording · No live mic signal', 'Tap the mic to stop and restart dictation.');
-                    } else if (now - lastSpeech > 3500 && !passages.length) {
-                        onStatus('Recording · No speech detected yet', 'Check your microphone or speak closer.');
+                    // WebKit sometimes delivers a steady stream of zeroes.
+                    // Repair only the preview graph, once per take. The same
+                    // mic, recorder, shutter clock and accepted words stay live.
+                    const stalled = now - lastInput > 1400 || now - lastSignal > 2200;
+                    if (stalled && !reconnected && !track.muted && processor) {
+                        reconnected = true;
+                        try {
+                            const fresh = audio.createMediaStreamSource(microphone);
+                            fresh.connect(processor);
+                            source.disconnect();
+                            source = fresh;
+                        } catch { /* Keep the existing source if WebKit rejects a second node. */ }
+                        if (!usingFallback && audio.createScriptProcessor) useFallback();
+                    }
+                    // A pause or a delayed transcription isn't a mic error.
+                    if (blocked || request || missingSignal) return;
+                    if (track.muted || now - lastInput > 3000 || (!audibleInput && now - lastSignal > 6500)) {
+                        missingSignal = true;
+                        onStatus(track.muted ? 'Microphone muted' : 'No live mic signal',
+                            'If you’re speaking, stop and restart the voice note.');
                     }
                 }, 750);
                 // Bound the wait for the module. Once connected, let the

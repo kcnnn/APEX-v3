@@ -1,4 +1,4 @@
-import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=6';
+import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=7';
 import { recordingSegments, matchNarration } from './inspection-narration.js?v=2';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
 import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=17';
@@ -2231,7 +2231,7 @@ async function recordOfflineVoice(target, batch, camera = false, microphoneReque
         ui.voiceText.placeholder = hint;
     }, level => {
         if (recording !== job || job.stopped) return;
-        ui.voiceStatus.style.setProperty('--mic-level', Math.min(5, Math.round(level * 180)) + 'px');
+        ui.voiceStatus.style.setProperty('--mic-level', Math.min(5, Math.round(1.5 * Math.log2(1 + level * 1000))) + 'px');
     });
     recording = job;
     setVoiceState(ui.voice, 'active');
