@@ -38,6 +38,8 @@ Name a separate cabinet when you move from the vanity to another unit. Tapping a
 
 For consecutive supply-line photos, APEX uses the location from your narration or a clearer view up to eight seconds before or after the shot. This works within one section and camera session. Changing subjects or editing a label ends the sequence. Each photo keeps its own evidence checks.
 
+The observation summary focuses on the reported loss and inspection findings. It skips camera narration, repeated fragments and isolated words that do not establish an observation. The same selection runs offline and before AI wording suggestions. Check the detailed notes for the original wording, particularly for short or unusual descriptions.
+
 The HTML report groups field photos and notes by area. Linked observations and scope items point to the supporting photos. The download embeds larger previews for measurements and moisture meters when available, within a mobile memory budget. Use the ZIP to inspect full-size originals. The backup also includes private data such as deleted items and saved recordings.
 
 ## Offline use and privacy
@@ -65,7 +67,7 @@ python3 -m http.server 8000 --bind 127.0.0.1
 With Node.js, Playwright and Chrome installed, run the field regression checks in another shell. Set `APEX_CHROMIUM` to an alternate Chromium executable or `APEX_TEST_URL` to a different local server if needed.
 
 ```sh
-node --test --test-concurrency=3 tests/*.test.* tests/{home-workspace-choice,camera-save,capture-sections,section-locations,spoken-sections,section-recordings,photo-narration,overview-sequence,recorded-phrases,supply-line,section-suggestions,room-walkthrough,live-section-check,dictation-apple,dictation-active,dictation-opening,dictation-iphone-start,dictation-opening-record,dictation-handoff,dictation-recovery,dictation-fallback,dictation-integrity,dictation-english,dictation-visible,dictation-stall,dictation-workspace,dictation-live,dictation-quiet,automatic-capture,offline-capture,water-capture,door-casing,cached-casing,field-capture,field-evidence,estimate-report,risk-photo,mobile-capture-layout,guided-inspection,review-delete,review-retake,review-swipe,review-ignore,ignore-followup,claim-notes,backup-unified}.browser.cjs
+node --test --test-concurrency=3 tests/*.test.* tests/{home-workspace-choice,camera-save,capture-sections,section-locations,spoken-sections,section-recordings,photo-narration,overview-sequence,recorded-phrases,supply-line,section-suggestions,room-walkthrough,live-section-check,dictation-apple,dictation-active,dictation-opening,dictation-iphone-start,dictation-opening-record,dictation-handoff,dictation-recovery,dictation-fallback,dictation-integrity,dictation-english,dictation-visible,dictation-stall,dictation-workspace,dictation-live,dictation-quiet,automatic-capture,offline-capture,water-capture,door-casing,cached-casing,field-capture,field-evidence,observation-summary,estimate-report,risk-photo,mobile-capture-layout,guided-inspection,review-delete,review-retake,review-swipe,review-ignore,ignore-followup,claim-notes,backup-unified}.browser.cjs
 ```
 
 For a focused check, run `npm run test:dictation` with the same server and browser settings. It checks that words appear on screen before Stop, including after rotation and when you open the camera during a note. With Playwright WebKit installed, run the same mobile display checks using `APEX_WEBKIT=1 node --test tests/dictation-{iphone-start,visible,stall,workspace}.browser.cjs`.

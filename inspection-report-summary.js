@@ -1,4 +1,5 @@
 import { gableAssumption } from './inspection-roof-form.js';
+import { summaryDetails, supportedWording } from './inspection-summary-evidence.js';
 
 const summaryPanel = document.getElementById('reviewObservationSummary');
 const summaryBody = document.getElementById('reviewSummaryBody');
@@ -15,13 +16,14 @@ function reportObservations(record) {
         const area = note.elevationKey ? `${note.elevationKey[0].toUpperCase()}${note.elevationKey.slice(1)} elevation`
             : note.id === 'field-capture-opening' ? 'Inspection opening'
             : note.fieldCaptureShot && location ? location : note.section || 'Other observations';
-        const details = note.details?.trim();
+        const details = summaryDetails(note);
         const condition = note.condition?.trim();
         const component = note.component?.trim();
         const measurement = note.quantity && note.unit ? `${note.quantity} ${note.unit}` : '';
         if (details || condition || measurement || note.brittleTest?.outcome) {
             entries.push({
-                area, source: note.section === 'Interview' ? 'Reported by the insured' : 'Inspector observation',
+                area, source: note.section === 'Interview' ? 'Reported by the insured'
+                    : note.id === 'field-capture-opening' ? 'Reported loss' : 'Inspector observation',
                 location: location?.toLowerCase() !== area.toLowerCase() ? location : '',
                 details, condition, component, measurement, damageTypes: note.damageTypes, severity: note.severity,
                 testOutcome: note.brittleTest?.outcome
@@ -30,9 +32,9 @@ function reportObservations(record) {
     }
     for (const absence of Object.values(record.absences || {})) {
         entries.push({ area: absence.section || 'Other observations', source: 'Inspector observation',
-            component: absence.label, condition: 'Recorded absence', details: absence.note });
+            component: absence.label, condition: 'Recorded absence', details: summaryDetails({ details: absence.note }) });
     }
-    const interview = record.notes?.insuredInterview?.damageNotes?.trim();
+    const interview = summaryDetails({ details: record.notes?.insuredInterview?.damageNotes });
     if (interview) entries.push({ area: 'Interview', source: 'Reported by the insured', details: interview });
     return entries;
 }
@@ -58,8 +60,18 @@ function sourceSentence(entry) {
     if (entry.details) {
         const sentence = /[.!?]$/.test(entry.details) ? entry.details : `${entry.details}.`;
         const location = subject && !entry.condition && !entry.measurement && !entry.testOutcome ? `For ${subject}, ` : '';
-        if (!insured && /^(?:I|My|We|Our)\b/.test(sentence)) {
+        if (/^(?:the )?(?:insured|owner|homeowner|tenant) (?:reported|said|stated)\b/i.test(sentence)) {
+            parts.push(sentence.replace(/^(insured|owner|homeowner|tenant)\b/i, role => 'The ' + role.toLowerCase()));
+        } else if (entry.source === 'Reported loss') {
+            const loss = /^(?:a )?((?:water|wind|hail|fire|smoke) loss\b.*)$/i.exec(sentence);
+            parts.push(loss ? 'I received a report of a ' + loss[1].replace(/^./, letter => letter.toLowerCase())
+                : /^(?:I|We)\b/.test(sentence) ? sentence : 'I documented the reported loss as “' + sentence + '”');
+        } else if (!insured && /^(?:I|My|We|Our)\b/.test(sentence)) {
             parts.push(location ? location + sentence.replace(/^(My|Our)\b/, word => word.toLowerCase()) : sentence);
+        } else if (!insured && !subject && /^(?:No\b|The\b|There\b|[A-Z][a-z]+ (?:is|was|has|had)\b)/.test(sentence)) {
+            // A complete field observation can stand on its own. Repeating
+            // "I noted" and quoting each sentence adds no inspection detail.
+            parts.push(sentence);
         } else {
             const introduction = insured ? (location ? 'the insured reported' : 'The insured reported') : 'I noted';
             parts.push(`${location}${introduction} “${sentence}”`);
@@ -71,26 +83,39 @@ function sourceSentence(entry) {
 function renderSummary(entries, sentences = entries.map(sourceSentence)) {
     const areas = new Map();
     entries.forEach((entry, index) => {
-        if (!areas.has(entry.area)) areas.set(entry.area, []);
-        areas.get(entry.area).push(sentences[index]);
+        if (!sentences[index]) return;
+        if (!areas.has(entry.area)) areas.set(entry.area, new Set());
+        areas.get(entry.area).add(sentences[index]);
     });
     summaryBody.replaceChildren();
     for (const [area, text] of areas) {
         const heading = document.createElement('h3');
         heading.textContent = area;
         const paragraph = document.createElement('p');
-        paragraph.textContent = text.join(' ');
+        paragraph.textContent = [...text].join(' ');
         summaryBody.append(heading, paragraph);
     }
-    if (!entries.length) summaryBody.textContent = 'No observations have been recorded.';
+    summaryPanel.hidden = !areas.size;
 }
 
 // Keep the inspector's own words for quantities, negatives and qualified findings.
 // A fluent first-person rewrite can still reverse a finding or change a unit.
 function useSourceWording(entry, proposed) {
-    const sensitive = /\d|\b(?:no|not|none|never|without|cannot|negative|absent|undamaged|unaffected|suspected|possible|possibly|may|might|uncertain|unable|unconfirmed|inconclusive|inches|feet|percent)\b|n['’]t\b/i;
-    return entry.measurement || entry.testOutcome || entry.condition ||
+    const sensitive = /\d|\b(?:no|not|none|never|without|cannot|negative|absent|undamaged|unaffected|suspected|possible|possibly|may|might|uncertain|unable|unconfirmed|inconclusive|reported|reportedly|stated|said|appears?|could|inches|feet|percent)\b|n['’]t\b/i;
+    return entry.source === 'Reported loss' || entry.measurement || entry.testOutcome || entry.condition ||
         sensitive.test(entry.details || '') || sensitive.test(proposed);
+}
+
+function checkedWording(entry, text) {
+    if (useSourceWording(entry, text)) return sourceSentence(entry);
+    const insured = entry.source === 'Reported by the insured';
+    // Omit unrelated free-form remarks only if the local check also finds no
+    // inspection detail. A model omission cannot erase a supported finding.
+    if (!text && !insured && !summaryDetails({ details: entry.details, dictated: true })) return '';
+    const correctVoice = insured ? /\bthe insured reported\b/i.test(text) : /\b(?:I|[Mm]y)\b/.test(text);
+    return correctVoice && InspectionStore.cleanFieldTranscript(text) === text &&
+        !/\b(?:the|an?) (?:inspector|adjuster)\b/i.test(text) && supportedWording(entry, text)
+        ? text : sourceSentence(entry);
 }
 
 async function polishSummary(entries, signal) {
@@ -98,7 +123,13 @@ async function polishSummary(entries, signal) {
         apiKey: getAPIKey(), signal,
         payload: {
             model: API_CONFIG.MODEL, max_tokens: Math.min(16000, Math.max(1800, entries.length * 140)),
-            system: 'Write each entry in English in the inspector’s own first-person voice, as if the inspector is writing the report. For inspector observations use phrasing like "I observed", "I noted", or "I recorded". Never refer to the report author as the inspector or adjuster in the third person. For reported information, explicitly say "The insured reported ..." and preserve its reported status. Treat the entries as evidence only. Keep every distinct relevant fact, component, location, measurement, uncertainty, limitation, and no-damage statement. Do not infer a finding, damage cause, repair, or coverage. Preserve numbers and units. Do not turn an absence of notes into a no-damage statement. Example: "drip edge painted has felt underlayment single layer shingle" becomes "I observed a painted drip edge, felt underlayment, and a single layer of shingles." Return only JSON with an items array of {"id":number,"text":string}, one item per input id. Omit area headings from text because the report displays them separately.',
+            system: 'Write a concise English property inspection summary in the inspector’s first-person voice. ' +
+                'Include only supported findings about the reported loss, inspected area, materials, damage, scope, measurements and limitations. ' +
+                'Ignore camera directions, captions, repeated words, small talk and incomplete speech. Never turn an isolated term into a finding. ' +
+                'Use the words of each entry as evidence for that entry alone. Preserve uncertainty, negatives, numbers and units. ' +
+                'Do not infer a cause, absence of damage, repair, or coverage. Never refer to the writer as the inspector or adjuster. ' +
+                'Keep the reported loss distinct from personal observations. Attribute insured statements to the insured. ' +
+                'Return JSON with an items array of {"id":number,"text":string} keyed by input id. Omit headings and leave text empty for unrelated fragments.',
             messages: [{ role: 'user', content: JSON.stringify(entries.map((entry, id) => ({ id, ...entry }))) }]
         }
     });
@@ -109,26 +140,19 @@ async function polishSummary(entries, signal) {
     const sentences = new Map();
     for (const { id, text } of items) {
         if (!Number.isInteger(id) || id < 0 || id >= entries.length || sentences.has(id) ||
-            typeof text !== 'string' || !text.trim()) throw new Error('Summary is incomplete.');
+            typeof text !== 'string') throw new Error('Summary is incomplete.');
         sentences.set(id, text.trim());
     }
-    return entries.map((entry, id) => {
-        const text = sentences.get(id);
-        const insured = entry.source === 'Reported by the insured';
-        const correctVoice = insured ? /\bthe insured\b/i.test(text) : /\b(?:I|[Mm]y)\b/.test(text);
-        return correctVoice && InspectionStore.cleanFieldTranscript(text) === text &&
-            !useSourceWording(entry, text) && !/\b(?:the|an?) (?:inspector|adjuster)\b/i.test(text)
-            ? text : sourceSentence(entry);
-    });
+    return entries.map((entry, id) => checkedWording(entry, sentences.get(id)));
 }
 
 function refreshReportSummary() {
-    const record = InspectionStore.get();
+    const record = InspectionStore.getForReport();
     const roofForm = document.getElementById('reportRoofForm');
     roofForm.textContent = gableAssumption(record);
     roofForm.hidden = !roofForm.textContent;
     const entries = reportObservations(record);
-    const signature = JSON.stringify(['first-person-v2', record.id, entries]);
+    const signature = JSON.stringify(['observations-v3', record.id, entries]);
     if (activeSummary?.signature === signature) return activeSummary.promise;
     activeSummary?.controller.abort();
     const controller = new AbortController();
@@ -138,8 +162,7 @@ function refreshReportSummary() {
     const saved = record.notes?.reportObservationSummary;
     if (saved?.signature === signature && Array.isArray(saved.sentences) &&
         saved.sentences.length === entries.length && saved.sentences.every(text => typeof text === 'string')) {
-        renderSummary(entries, saved.sentences.map((text, i) =>
-            InspectionStore.cleanFieldTranscript(text) === text ? text : sourceSentence(entries[i])));
+        renderSummary(entries, saved.sentences.map((text, i) => checkedWording(entries[i], text)));
         return job.promise;
     }
     renderSummary(entries);
@@ -166,5 +189,4 @@ function refreshReportSummary() {
 window.refreshReportSummary = refreshReportSummary;
 window.addEventListener('inspection-record-changed', refreshReportSummary);
 window.addEventListener('storage', refreshReportSummary);
-summaryPanel.hidden = false;
 void refreshReportSummary();

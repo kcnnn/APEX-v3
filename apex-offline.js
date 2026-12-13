@@ -1,9 +1,9 @@
-const cacheName = 'apex-inspection-shell-71';
+const cacheName = 'apex-inspection-shell-72';
 const shell = [
     'index.html', 'home.css', 'home.js', 'apex-ui.css', 'inspection-house.webp',
     'inspection-capture.html', 'inspection-capture.css', 'inspection-capture.js', 'inspection-roof-form.js', 'inspection-risk-photo.js', 'inspection-damage-notes.js', 'inspection-downspout-evidence.js', 'inspection-water-evidence.js',
     'inspection-workspace.html', 'inspection-guided.js', 'inspection-guided.css', 'inspection-field.css', 'inspection-field.js',
-    'inspection-review.html', 'inspection-review.css', 'inspection-review.js', 'inspection-report-summary.js',
+    'inspection-review.html', 'inspection-review.css', 'inspection-review.js', 'inspection-report-summary.js', 'inspection-summary-evidence.js',
     'inspection-estimate.js', 'inspection-backup.js', 'inspection-downloads.js', 'claim-notes.js', 'inspection-store.js',
     'observation-extraction.js', 'api-config.js', 'api-setup.html', 'styles.css', 'elevation-styles.css', 'refined-theme.css',
     'photo-import.js', 'inspection-photo-quality.js', 'vendor/heic-to-1.5.2/dist/csp/heic-to.js',
