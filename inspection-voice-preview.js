@@ -42,16 +42,19 @@ export function englishTranscription(result) {
 }
 
 // Use the same language for live previews, saved audio and timed camera clips.
-export function transcriptionForm(file, filename, timed = false, preceding = '') {
+export function transcriptionForm(file, filename, { timed = false, preceding = '', opening = false, live = false } = {}) {
     const form = new FormData();
     form.set('file', file, filename);
     form.set('language', 'en');
-    form.set('model', timed ? 'whisper-1' : 'gpt-4o-mini-transcribe');
+    form.set('model', timed ? 'whisper-1' : opening && !live ? 'gpt-4o-transcribe' : 'gpt-4o-mini-transcribe');
     // Whisper uses its prompt as preceding transcript text, not instructions.
     if (!timed) {
         const instructions = 'Transcribe only clearly spoken US English from a property inspection. ' +
             'Preserve names, measurements, units and negations. Do not translate or switch languages. ' +
-            'Skip noise, silence and unintelligible syllables. Never guess missing words.';
+            'Skip noise, silence and unintelligible syllables. Never guess missing words.' +
+            (opening ? ' This is an insurance inspection opening. Listen for the reported loss type and location. ' +
+                'Terms such as water loss, wind damage, hail damage and fire loss are possible only when spoken. ' +
+                'Do not turn a cut-off syllable into an extra word or sentence.' : '');
         form.set('prompt', preceding ? instructions +
             '\nPrevious speech for context only. Do not repeat it. ' + JSON.stringify(preceding) : instructions);
     } else {
@@ -87,7 +90,7 @@ function phraseCut(samples, rate) {
 
 // Keep a single microphone owner. The recorder saves the original while the
 // preview reads short, silent-output buffers from the very same audio track.
-export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {}) {
+export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {}, { opening = false } = {}) {
     const Context = window.AudioContext || window.webkitAudioContext;
     if (!navigator.onLine || !window.isAPIKeyConfigured() || !Context) return;
     let audio;
@@ -97,6 +100,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
     const queued = [];
     const passages = [];
     let nextClip = 0, lastAccepted = -1;
+    let unfinished;
     let source, processor, track, watchdog, startup, request, retryTimer, flushed;
     let stopped = false;
     let usingFallback = false;
@@ -154,6 +158,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
         track?.removeEventListener('unmute', resume);
         request?.abort();
         queued.length = 0;
+        unfinished = undefined;
         discardBackup();
         disconnect();
         void audio.close().catch(() => {});
@@ -188,7 +193,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                 // Never condition a new clip on a rejected or skipped one.
                 const context = clip.id === lastAccepted + 1 && passages.length
                     ? passages.at(-1).split(/\s+/).slice(-16).join(' ') : '';
-                const form = transcriptionForm(clip.file, 'live-voice.wav', false, context);
+                const form = transcriptionForm(clip.file, 'live-voice.wav', { preceding: context, opening, live: true });
                 response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
                     method: 'POST', body: form,
                     headers: { Authorization: 'Bearer ' + window.getAPIKey() },
@@ -210,6 +215,9 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                     text = text.slice(context.length).trim();
                 }
                 if (text) {
+                    // A longer reading of the same audio supersedes its first
+                    // guess. Empty or rejected responses leave the draft intact.
+                    if (clip.id === lastAccepted) passages.pop();
                     lastAccepted = clip.id;
                     passages.push(text);
                     onText(passages.join(' '));
@@ -271,6 +279,9 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
         // In a quiet room, speech may be well below the usual 0.002 RMS.
         // Listen for a sustained rise above the room's background level.
         const threshold = Math.max(0.00035, Math.min(0.002, noiseFloor * 2));
+        // A carried word ending may be short, but the few milliseconds of
+        // quiet after a cut are not a new reason to send the phrase.
+        const minimum = rate * (unfinished ? 0.08 : 0.12);
         if (level >= threshold) {
             const firstSound = voiced < rate * 0.12;
             voiced += samples.length;
@@ -288,7 +299,8 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
             // sustained soft voice can silence its own preview mid-sentence.
             noiseFloor = Math.min(level, noiseFloor * 0.95 + level * 0.05);
             quiet += samples.length;
-            if (quiet >= rate * 0.2 && voiced < rate * 0.12) voiced = 0;
+            if (quiet >= rate * 0.2 && voiced < minimum) voiced = 0;
+            if (!voiced && quiet >= rate * 0.3) unfinished = undefined;
         }
         if (blocked || flushed) return;
         parts.push(samples);
@@ -296,17 +308,26 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
         // Keep a little leading silence. An isolated word after a long
         // pause should start a fresh phrase rather than straddle two clips.
         while (!voiced && length > rate * 0.3) length -= parts.shift().length;
-        if (voiced < rate * 0.12) return;
-        // Send the first words promptly, then use longer phrases for context.
+        if (voiced < minimum) return;
+        // An opening often consists of a single short loss description.
+        // Let it finish at a pause before cutting through the loss type.
         // Count actual voiced samples separately from the leading silence and
         // bound the wait even when the speaker pauses between every word.
-        const target = rate * (passages.length || request || queued.length ? 1.5 : 0.9);
-        const phraseEnd = quiet >= rate * 0.25 && length >= rate * 0.6;
+        const target = rate * (opening && !nextClip ? 2 : passages.length || request || queued.length ? 1.5 : 0.9);
+        const phraseEnd = quiet >= rate * (opening ? 0.3 : 0.25) && (length >= rate * 0.6 || !!unfinished);
         if (!phraseEnd && voiced < target && length < target + rate * 0.3) return;
         const samplesToSend = join(parts);
         const cut = quiet ? length : phraseCut(samplesToSend, rate);
+        // For an uninterrupted opening, give the recognizer one chance to
+        // hear the boundary in context. Reuse that phrase's ID so its words
+        // are replaced, never fed back as a prompt or appended twice.
+        const id = unfinished?.id ?? nextClip++;
+        const piece = samplesToSend.subarray(0, cut);
+        const phraseAudio = unfinished ? join([unfinished.samples, piece]) : piece;
+        unfinished = opening && !phraseEnd && !unfinished ? { id, samples: piece.slice() } : undefined;
+        if (queued.at(-1)?.id === id) queued.pop();
         if (queued.length === 2) queued.shift();
-        queued.push({ id: nextClip++, file: waveFile(previewPhrase(samplesToSend.subarray(0, cut)), rate) });
+        queued.push({ id, file: waveFile(previewPhrase(phraseAudio), rate) });
         void transcribe();
         parts = cut < length ? [samplesToSend.subarray(cut)] : [];
         length = voiced = length - cut;

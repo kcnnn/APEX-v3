@@ -21,7 +21,8 @@ function speechSamples(text) {
         const base = process.env.APEX_TEST_URL || 'http://127.0.0.1:8000';
         const takes = [
             { preview: 'Water loss', final: 'Water loss under the hall bathroom sink.' },
-            { preview: 'Bathroom overview', final: 'Bathroom overview from the doorway.' }
+            { preview: 'Bathroom overview', final: 'Bathroom overview from the doorway.' },
+            { preview: 'This is a water loss.', final: 'This is a water loss.' }
         ];
         const page = await browser.newPage();
         const errors = [];
@@ -67,7 +68,7 @@ function speechSamples(text) {
                 const stream = video ? await getMedia({ video }) : new MediaStream();
                 const context = window.input ||= new AudioContext();
                 const output = context.createMediaStreamDestination();
-                const pcm = Uint8Array.from(atob(takes[tracks.length].samples), c => c.charCodeAt(0));
+                const pcm = Uint8Array.from(atob(takes[window.shortOpening ? 2 : tracks.length].samples), c => c.charCodeAt(0));
                 const buffer = context.createBuffer(1, pcm.length / 4, 16000);
                 buffer.getChannelData(0).set(new Float32Array(pcm.buffer));
                 const source = context.createBufferSource();
@@ -86,14 +87,20 @@ function speechSamples(text) {
                 if (!String(url).endsWith('/audio/transcriptions')) return send(url, options);
                 const file = options.body.get('file');
                 const live = file.name === 'live-voice.wav';
-                const take = tracks.length - 1;
+                const take = window.shortOpening ? 2 : tracks.length - 1;
                 const repeated = uploads.some(upload => upload.take === take && upload.live);
                 const bytes = await file.arrayBuffer();
                 const valid = live ? new DataView(bytes).getUint32(40, true) === bytes.byteLength - 44 &&
                     new Int16Array(bytes, 44).some(sample => Math.abs(sample) > 100) : bytes.byteLength > 0;
-                uploads.push({ take, live, valid, language: options.body.get('language') });
+                const model = options.body.get('model');
+                uploads.push({ take, live, valid, model, language: options.body.get('language') });
                 if (window.rejectAccess) return new Response('', { status: 401 });
-                const text = live ? (repeated ? '' : takes[take].preview) : takes[take].final;
+                if (window.shortOpening && model === 'gpt-4o-transcribe') return new Response('', { status: 403 });
+                let text = live ? (repeated ? '' : takes[take].preview) : takes[take].final;
+                if (live && window.shortOpening) {
+                    const seconds = (bytes.byteLength - 44) / new DataView(bytes).getUint32(28, true);
+                    if (seconds < 1.3) text = repeated ? 'Water loss.' : 'This is a wall.';
+                }
                 // The English service can attach a misheard syllable to a valid phrase.
                 const result = { language: 'en', text: text + ' Šats?' };
                 return new Response(JSON.stringify(result), { headers: { 'Content-Type': 'application/json' } });
@@ -123,6 +130,7 @@ function speechSamples(text) {
         await opening.tap();
         await page.locator('#openCamera').waitFor();
         assert.equal(await page.evaluate(() => InspectionStore.get().observations['field-capture-opening'].details), takes[0].final);
+        assert.equal(await page.evaluate(() => window.uploads.at(-1).model), 'gpt-4o-transcribe');
         assert.equal(await page.evaluate(() => window.tracks[0].readyState), 'ended');
 
         await page.locator('#openCamera').tap();
@@ -140,9 +148,22 @@ function speechSamples(text) {
         assert.deepEqual(await page.evaluate(() => window.uploads.filter(upload => !upload.live && upload.valid)
             .map(upload => upload.take)), [0, 1]);
 
+        // Keep a short opening intact in the live field. If the project lacks
+        // access to the full model, finish with the available model instead.
+        await page.locator('#closeCamera').tap();
+        await page.evaluate(() => localStorage.clear());
+        await page.reload();
+        await page.evaluate(() => { window.shortOpening = true; });
+        await opening.tap();
+        await checkLive(2, 'openingText', page.locator('#openingVoice[data-recording]'));
+        await opening.tap();
+        await page.locator('#openCamera').waitFor();
+        assert.equal(await page.evaluate(() => InspectionStore.get().observations['field-capture-opening'].details), takes[2].final);
+        assert.deepEqual(await page.evaluate(() => window.uploads.filter(upload => !upload.live).map(upload => upload.model)),
+            ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe']);
+
         // The service can reject a configured key. The existing typed draft
         // stays in the editor and there is only one microphone owner at a time.
-        await page.locator('#closeCamera').tap();
         await page.evaluate(() => localStorage.clear());
         await page.reload();
         await page.evaluate(() => { window.rejectAccess = true; });

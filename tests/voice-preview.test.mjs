@@ -1,11 +1,12 @@
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
 import { startVoicePreview } from '../inspection-voice-preview.js';
 
 // Feed the same 100 ms buffers as the audio worklet through WebKit's
 // ScriptProcessor fallback. The only clock driving phrase cuts is the PCM.
-async function microphone(t, respond = () => 200, suspended = false) {
+async function microphone(t, respond = () => 200, suspended = false, options) {
     const rate = 16000;
     const track = new EventTarget();
     const processor = { connect() {}, disconnect() {} };
@@ -28,7 +29,7 @@ async function microphone(t, respond = () => 200, suspended = false) {
     async function fetch(url, { body, signal }) {
         const file = body.get('file');
         calls.push({ file, signal, language: body.get('language'), prompt: body.get('prompt') });
-        const response = await respond(calls.length);
+        const response = await respond(calls.length, file);
         const status = typeof response === 'number' ? response : 200;
         const text = typeof response === 'number' ? 'phrase' + calls.length : response;
         return { ok: status === 200, status, json: async () => typeof text === 'string' ? { text } : text };
@@ -41,17 +42,20 @@ async function microphone(t, respond = () => 200, suspended = false) {
         Object.defineProperty(globalThis, key, { value, configurable: true });
         t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
     }
-    preview = startVoicePreview(text => captions.push(text), status => statuses.push(status));
+    preview = startVoicePreview(text => captions.push(text), status => statuses.push(status), undefined, options);
     await preview.attach({ getAudioTracks: () => [track] });
-    async function frames(count, amplitude = 0) {
-        const samples = Float32Array.from({ length: rate / 10 }, (_, i) => amplitude * Math.sin(i * Math.PI / 25));
-        for (let i = 0; i < count; ++i) processor.onaudioprocess({
+    function feed(samples) {
+        processor.onaudioprocess({
             inputBuffer: { getChannelData: () => samples },
             outputBuffer: { getChannelData: () => new Float32Array(samples.length) }
         });
+    }
+    async function frames(count, amplitude = 0) {
+        const samples = Float32Array.from({ length: rate / 10 }, (_, i) => amplitude * Math.sin(i * Math.PI / 25));
+        for (let i = 0; i < count; ++i) feed(samples);
         await settle();
     }
-    return { frames, calls, captions, statuses, track, stop: preview.stop, unlock() { suspended = false; } };
+    return { frames, feed, calls, captions, statuses, track, stop: preview.stop, unlock() { suspended = false; } };
 }
 
 test('a suspended live preview explains how to resume and recovers on the same mic', async t => {
@@ -95,6 +99,82 @@ test('continuous speech produces successive live captions without reusing audio'
     await frames(15, 0.1);
     assert.deepEqual(captions, ['phrase1', 'phrase1 phrase2']);
     assert.deepEqual(calls.map(({ file }) => file.size), [44 + 14400 * 2, 44 + 24000 * 2]);
+});
+
+const phrase = 'This is a water loss.';
+const rate = 16000;
+
+async function checkOpening(t, speech) {
+    const uploads = [];
+    const { feed, frames, captions } = await microphone(t, async (n, file) => {
+        const pcm = new Int16Array(await file.arrayBuffer(), 44);
+        // Only a WAV carrying the whole utterance, within 16-bit quantization,
+        // earns the full transcript. A split recreates the reported mishearing.
+        const intact = speech.every((sample, i) => Math.abs(sample - pcm[i] / 32768) < 0.0001);
+        uploads.push(intact);
+        return intact ? phrase : n === 1 ? 'This is a wall.' : 'Water loss.';
+    }, false, { opening: true });
+    const frame = rate / 10;
+    const input = new Float32Array(Math.ceil(speech.length / frame) * frame);
+    input.set(speech);
+    for (let i = 0; i < input.length; i += frame) {
+        feed(input.subarray(i, i + frame));
+        await settle();
+    }
+    await frames(30);
+    assert.deepEqual(uploads, [true], 'One intact utterance and no second upload during the pause');
+    assert.deepEqual(captions, [phrase]);
+}
+
+test('a short opening ending just before a live preview does not repeat during silence', t =>
+    checkOpening(t, Float32Array.from({ length: 1.95 * rate }, (_, i) => 0.2 * Math.sin(i * 0.1))));
+
+for (const voice of ['slt', 'kal', 'rms', 'awb']) {
+    for (const speed of [0.85, 1, 1.15]) {
+        test(`opening “${phrase}” reaches live transcription intact (${voice} at ${speed}×)`, t => {
+            const { status, stdout, stderr, error } = spawnSync('ffmpeg', [
+                '-loglevel', 'error', '-f', 'lavfi', '-i', `flite=text=This is a water loss:voice=${voice}`,
+                '-af', 'atempo=' + speed, '-ar', String(rate), '-ac', '1', '-f', 'f32le', '-'
+            ]);
+            if (error?.code === 'ENOENT' || /No such filter|Could not find voice/i.test(stderr)) {
+                return t.skip('FFmpeg with Flite voices is optional');
+            }
+            assert.equal(status, 0, String(stderr));
+            assert.ok(stdout.length);
+            return checkOpening(t, new Float32Array(stdout.buffer, stdout.byteOffset, stdout.length / 4));
+        });
+    }
+}
+
+test('an opening that crosses the preview deadline can revise the unfinished phrase before Stop', async t => {
+    const replies = ['This is a wall.', 'This is a water loss.', 'The wall is wet.'];
+    const { frames, captions, calls } = await microphone(t, n => replies[n - 1], false, { opening: true });
+    await frames(20, 0.12);
+    assert.deepEqual(captions, ['This is a wall.']);
+    await frames(4, 0.16);
+    await frames(3);
+    assert.equal(captions.at(-1), 'This is a water loss.');
+    const [early, complete] = await Promise.all(calls.map(async ({ file }) => new Uint8Array(await file.arrayBuffer(), 44)));
+    assert.deepEqual(complete.slice(0, early.length), early);
+    assert.ok(complete.length > early.length);
+    assert.doesNotMatch(calls[1].prompt, /This is a wall/);
+    await frames(15);
+    await frames(8, 0.14);
+    await frames(4);
+    assert.equal(captions.at(-1), 'This is a water loss. The wall is wet.');
+    assert.match(calls[2].prompt, /This is a water loss\./);
+    assert.equal(calls.length, 3);
+});
+
+test('opening revisions preserve earlier observations and reject non-English replacements', async t => {
+    const replies = ['This is a wall.', 'There is no water loss.', { language: 'es', text: 'No hay agua.' }];
+    const { frames, captions } = await microphone(t, n => replies[n - 1], false, { opening: true });
+    await frames(8, 0.11);
+    await frames(5);
+    await frames(15, 0.16);
+    await frames(4, 0.15);
+    await frames(3);
+    assert.deepEqual(captions, ['This is a wall.', 'This is a wall. There is no water loss.']);
 });
 
 test('a gap before the deadline keeps the next word intact and carries context without echoing it', async t => {

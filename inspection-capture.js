@@ -1,4 +1,4 @@
-import { startVoicePreview, transcriptionForm, englishTranscription } from './inspection-voice-preview.js?v=11';
+import { startVoicePreview, transcriptionForm, englishTranscription } from './inspection-voice-preview.js?v=12';
 import { recordingSegments, matchNarration } from './inspection-narration.js?v=4';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
 import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, drawerCandidate, drawerArea, drawerFeatures, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=19';
@@ -2126,13 +2126,21 @@ function recordingTranscript(result, timed) {
     return { text, segments: timed && text ? [{ text }] : [] };
 }
 
-function requestTranscription(audio, timed = false) {
+async function requestTranscription(audio, { timed = false, opening = false } = {}) {
     const extension = audio.type.match(/^audio\/(mp4|ogg|aac|wav)\b/)?.[1] || 'webm';
-    return fetch('https://api.openai.com/v1/audio/transcriptions', {
-        method: 'POST', body: transcriptionForm(audio, 'field-note.' + extension, timed),
+    const body = transcriptionForm(audio, 'field-note.' + extension, { timed, opening });
+    const send = () => fetch('https://api.openai.com/v1/audio/transcriptions', {
+        method: 'POST', body,
         signal: AbortSignal.timeout(30000),
         headers: { Authorization: 'Bearer ' + window.getAPIKey() }
     });
+    const response = await send();
+    // Some projects only allow the smaller model used for live captions.
+    if (opening && [403, 404].includes(response.status)) {
+        body.set('model', 'gpt-4o-mini-transcribe');
+        return send();
+    }
+    return response;
 }
 
 async function transcribeSavedNotes() {
@@ -2150,7 +2158,7 @@ async function transcribeSavedNotes() {
                     if (!audio || !navigator.onLine || !window.isAPIKeyConfigured() || store.get().id !== recordId) continue;
                     const shots = note.cameraShots || [];
                     const timed = shots.length > 1;
-                    const response = await requestTranscription(audio, timed);
+                    const response = await requestTranscription(audio, { timed });
                     if (!response.ok) {
                         setQueuedVoiceStatus(response.status === 401
                             ? 'Recording saved. OpenAI rejected the transcription key.'
@@ -2735,7 +2743,7 @@ async function recordOpening(restarting = false) {
         }
     }, level => {
         if (current()) ui.openingStatus.style.setProperty('--mic-level', micLevel(level));
-    });
+    }, { opening: true });
     if (!job.preview && canSwitch) return useBrowserSpeech();
     try {
         const microphone = job.microphone = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -2752,7 +2760,7 @@ async function recordOpening(restarting = false) {
             let text;
             try {
                 if (audio && navigator.onLine && window.isAPIKeyConfigured()) {
-                    const response = await requestTranscription(audio);
+                    const response = await requestTranscription(audio, { opening: true });
                     if (response.ok) text = recordingTranscript(await response.json(), false).text;
                 }
             } catch { /* Keep the visible draft editable if the upload failed. */ }
