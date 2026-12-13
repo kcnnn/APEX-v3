@@ -94,7 +94,9 @@ function speechSamples(text) {
                 uploads.push({ take, live, valid, language: options.body.get('language') });
                 if (window.rejectAccess) return new Response('', { status: 401 });
                 const text = live ? (repeated ? '' : takes[take].preview) : takes[take].final;
-                return new Response(JSON.stringify({ text }), { headers: { 'Content-Type': 'application/json' } });
+                // The English service can attach a misheard syllable to a valid phrase.
+                const result = { language: 'en', text: text + ' Šats?' };
+                return new Response(JSON.stringify(result), { headers: { 'Content-Type': 'application/json' } });
             };
         }, takes.map(take => ({ ...take, samples: speechSamples(take.final) })));
 

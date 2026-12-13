@@ -27,11 +27,11 @@ async function microphone(t, respond = () => 200, suspended = false) {
     });
     async function fetch(url, { body, signal }) {
         const file = body.get('file');
-        calls.push({ file, signal });
+        calls.push({ file, signal, language: body.get('language'), prompt: body.get('prompt') });
         const response = await respond(calls.length);
         const status = typeof response === 'number' ? response : 200;
         const text = typeof response === 'number' ? 'phrase' + calls.length : response;
-        return { ok: status === 200, status, json: async () => ({ text }) };
+        return { ok: status === 200, status, json: async () => typeof text === 'string' ? { text } : text };
     }
     const globals = { window, fetch, document: new EventTarget(), navigator: { onLine: true } };
     let preview;
@@ -95,6 +95,41 @@ test('continuous speech produces successive live captions without reusing audio'
     await frames(15, 0.1);
     assert.deepEqual(captions, ['phrase1', 'phrase1 phrase2']);
     assert.deepEqual(calls.map(({ file }) => file.size), [44 + 14400 * 2, 44 + 24000 * 2]);
+});
+
+test('a gap before the deadline keeps the next word intact and carries context without echoing it', async t => {
+    const { frames, calls, captions } = await microphone(t, n => n === 1
+        ? 'This is the bathroom.' : 'This is the bathroom. These are overview shots.');
+    await frames(7, 0.1);
+    await frames(1, 0.008); // A pause with background sound, still above the mic threshold.
+    await frames(2, 0.2);
+    assert.deepEqual(captions, ['This is the bathroom.']);
+    await frames(13, 0.2);
+    assert.equal(calls.length, 2);
+    const [first, second] = await Promise.all(calls.map(async call => new Int16Array(await call.file.arrayBuffer(), 44)));
+    assert.ok(first.length > 7 * 1600 && first.length < 8 * 1600, 'the cut falls in the quiet gap');
+    assert.equal(first.length + second.length, 23 * 1600);
+    assert.ok(second.slice(0, 8 * 1600 - first.length).every(value => Math.abs(value) < 300));
+    assert.ok(second[8 * 1600 - first.length + 1] > 0);
+    assert.ok(calls.every(call => call.language === 'en' && call.prompt.includes('English')));
+    assert.match(calls[1].prompt, /This is the bathroom\./);
+    assert.equal(captions.at(-1), 'This is the bathroom. These are overview shots.');
+});
+
+test('a non-English response cannot replace live text or influence the next phrase', async t => {
+    const replies = [
+        { language: 'en-US', text: 'Bathroom overview.' },
+        { language: 'es', text: 'Esta es la cocina.' },
+        { language: 'English', text: 'I see no damage.' }
+    ];
+    const { frames, calls, captions, statuses } = await microphone(t, n => replies[n - 1]);
+    await frames(9, 0.1);
+    await frames(15, 0.1);
+    assert.deepEqual(captions, ['Bathroom overview.']);
+    assert.doesNotMatch(statuses.at(-1), /no words/i);
+    await frames(15, 0.1);
+    assert.doesNotMatch(calls[2].prompt, /cocina|Bathroom overview/);
+    assert.equal(captions.at(-1), 'Bathroom overview. I see no damage.');
 });
 
 test('a transient failure retries a short clip once during the pause, without repeating its caption', async t => {

@@ -35,20 +35,54 @@ function previewPhrase(samples) {
     return samples;
 }
 
+// An English request can still come back tagged with a different language.
+// Only some transcription formats include the language in their response.
+export function englishTranscription(result) {
+    return !result.language || /^(?:english|eng|en(?:[-_][a-z]+)*)$/i.test(String(result.language).trim());
+}
+
 // Use the same language for live previews, saved audio and timed camera clips.
-export function transcriptionForm(file, filename, timed = false) {
+export function transcriptionForm(file, filename, timed = false, preceding = '') {
     const form = new FormData();
     form.set('file', file, filename);
     form.set('language', 'en');
     form.set('model', timed ? 'whisper-1' : 'gpt-4o-mini-transcribe');
     // Whisper uses its prompt as preceding transcript text, not instructions.
-    if (!timed) form.set('prompt', 'Transcribe only the spoken English. Omit filler sounds and silence. Preserve names, measurements and units.');
-    if (timed) {
+    if (!timed) {
+        const instructions = 'Transcribe only clearly spoken US English from a property inspection. ' +
+            'Preserve names, measurements, units and negations. Do not translate or switch languages. ' +
+            'Skip noise, silence and unintelligible syllables. Never guess missing words.';
+        form.set('prompt', preceding ? instructions +
+            '\nPrevious speech for context only. Do not repeat it. ' + JSON.stringify(preceding) : instructions);
+    } else {
         form.set('response_format', 'verbose_json');
         form.append('timestamp_granularities[]', 'segment');
         form.append('timestamp_granularities[]', 'word');
     }
     return form;
+}
+
+// At a live preview deadline, prefer a gap between words in the last
+// third of a second. Carry the rest forward without duplicating any audio.
+function phraseCut(samples, rate) {
+    // Compare 40 ms windows with the surrounding speech. Absolute silence
+    // is rare with an open mic, especially in a room with background noise.
+    const step = Math.round(rate * 0.01);
+    const span = step * 4;
+    const earliest = samples.length - rate * 0.35;
+    let total = 0, count = 0, quietest = Infinity, cut = samples.length;
+    for (let start = samples.length - span; start >= earliest; start -= step) {
+        let energy = 0;
+        for (let i = start; i < start + span; i++) energy += samples[i] ** 2;
+        total += energy;
+        count++;
+        if (energy < quietest) {
+            quietest = energy;
+            cut = start + span / 2;
+        }
+    }
+    // Require a substantial dip (at least 14 dB) before moving the cut.
+    return quietest < 0.04 * total / count ? cut : samples.length;
 }
 
 // Keep a single microphone owner. The recorder saves the original while the
@@ -62,6 +96,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
 
     const queued = [];
     const passages = [];
+    let nextClip = 0, lastAccepted = -1;
     let source, processor, track, watchdog, startup, request, retryTimer, flushed;
     let stopped = false;
     let usingFallback = false;
@@ -149,7 +184,11 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
             let response;
             try {
                 if (!passages.length) onStatus('Recording · Transcribing…', 'Waiting for words…');
-                const form = transcriptionForm(clip.file, 'live-voice.wav');
+                // Only use adjacent, accepted speech from this mic session.
+                // Never condition a new clip on a rejected or skipped one.
+                const context = clip.id === lastAccepted + 1 && passages.length
+                    ? passages.at(-1).split(/\s+/).slice(-16).join(' ') : '';
+                const form = transcriptionForm(clip.file, 'live-voice.wav', false, context);
                 response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
                     method: 'POST', body: form,
                     headers: { Authorization: 'Bearer ' + window.getAPIKey() },
@@ -163,12 +202,20 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                         : 'Recording · Check your OpenAI key', 'Audio will be saved on this device.', blocked);
                     return;
                 }
-                const text = window.InspectionStore.cleanFieldTranscript((await response.json()).text);
+                const result = await response.json();
                 if (stopped) return;
+                let text = englishTranscription(result) ? window.InspectionStore.cleanFieldTranscript(result.text) : '';
+                // If the service echoes the prompt, show only the new words.
+                if (context.includes(' ') && (text === context || text.startsWith(context + ' '))) {
+                    text = text.slice(context.length).trim();
+                }
                 if (text) {
+                    lastAccepted = clip.id;
                     passages.push(text);
                     onText(passages.join(' '));
                     onStatus('Live dictation', 'Listening for speech…');
+                } else if (passages.length) {
+                    onStatus('Recording · Listening for more', 'Listening for speech…');
                 } else {
                     onStatus('Recording · No words recognized', 'Keep speaking…');
                 }
@@ -178,7 +225,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                 // retry without waiting for more speech or delaying a backlog.
                 const transient = !response || response.status === 408 || response.status >= 500;
                 if (transient && !clip.retried && !queued.length) {
-                    queued.push({ file: clip.file, retried: true });
+                    queued.push({ ...clip, retried: true });
                     retryTimer = setTimeout(() => {
                         retryTimer = undefined;
                         void transcribe();
@@ -253,14 +300,17 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
         // Send the first words promptly, then use longer phrases for context.
         // Count actual voiced samples separately from the leading silence and
         // bound the wait even when the speaker pauses between every word.
-        const target = rate * (passages.length ? 1.5 : 0.9);
+        const target = rate * (passages.length || request || queued.length ? 1.5 : 0.9);
         const phraseEnd = quiet >= rate * 0.25 && length >= rate * 0.6;
         if (!phraseEnd && voiced < target && length < target + rate * 0.3) return;
+        const samplesToSend = join(parts);
+        const cut = quiet ? length : phraseCut(samplesToSend, rate);
         if (queued.length === 2) queued.shift();
-        queued.push({ file: waveFile(previewPhrase(join(parts)), rate) });
+        queued.push({ id: nextClip++, file: waveFile(previewPhrase(samplesToSend.subarray(0, cut)), rate) });
         void transcribe();
-        parts = [];
-        length = voiced = quiet = 0;
+        parts = cut < length ? [samplesToSend.subarray(cut)] : [];
+        length = voiced = length - cut;
+        quiet = 0;
     }
 
     function useFallback() {

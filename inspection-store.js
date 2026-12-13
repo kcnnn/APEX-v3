@@ -127,7 +127,18 @@ const straySpeech = /(?:(?![\p{Script=Latin}µμΩ])\p{L}\p{M}*|[\u3000-\u303f\u
 
 function englishSpeech(text) {
     if (!/[^\x00-\x7f]/.test(text)) return text;
-    const words = text.replace(straySpeech, ' ');
+    // Some clipped syllables are returned as a standalone Latin-script
+    // utterance with a phonetic spelling. Check the detached fragment only,
+    // not names in a sentence, ordinary accents, dimensions or typed notes.
+    const words = text.replace(straySpeech, ' ').replace(
+        /(?<!\S)((?:\p{Script=Latin}\p{M}*){1,4})([.!?…]*)(?=\s|$)/gu,
+        (fragment, word, punctuation, offset, source) => {
+            if (!/[\u0250-\u02af\u0304\u0306\u030c\u0328]/u.test(word.normalize('NFD'))) return fragment;
+            // A question mark can be attached to the tail of an interim result.
+            const detached = /(?:^|[.!?;\n])[ \t]*$/.test(source.slice(0, offset)) &&
+                (punctuation || /^[ \t]*(?:\n|$)/.test(source.slice(offset + fragment.length)));
+            return detached || punctuation.includes('?') ? ' ' : fragment;
+        });
     if (words === text) return text;
     // A removed fragment can separate two words or occupy its own line.
     return words.replace(/(^|[.!?,;:])[ \t]+[,.!?;:]+(?=\s|$)/gm, '$1')

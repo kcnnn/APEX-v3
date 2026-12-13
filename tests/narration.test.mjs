@@ -6,6 +6,15 @@ import { narratedCabinet, waterNarrationCue, waterPhotoIntent, waterRoomPhotoLab
 const frames = (...times) => times.map((at, batch) => ({ at, batch, target: 'bathroom' }));
 const room = { label: 'Bathroom' };
 
+test('speech queued behind a busy shutter stays with that photo, recorded word offsets stay absolute', () => {
+    const shots = frames(1000, 1250);
+    const speech = [{ at: 1205, text: 'Window close-up.' }];
+    assert.ok(matchNarration(shots, speech).has(shots[1]));
+    shots[0].captureMs = 200;
+    assert.ok(matchNarration(shots, speech).has(shots[0]));
+    assert.ok(matchNarration(shots, [{ ...speech[0], at: 1245 }]).has(shots[1]));
+});
+
 test('spoken supply-line details retain the sink location, including plural and named-room descriptions', () => {
     for (const phrase of [
         'This is the supply line in the vanity under the sink.',

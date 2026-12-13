@@ -4,6 +4,6 @@
   "private": true,
   "scripts": {
     "dev": "python3 -m http.server 8000",
-    "test:dictation": "node --test --test-concurrency=2 tests/voice-preview.test.mjs tests/dictation-visible.browser.cjs tests/dictation-stall.browser.cjs tests/dictation-workspace.browser.cjs tests/dictation-opening.browser.cjs tests/dictation-iphone-start.browser.cjs tests/dictation-opening-record.browser.cjs tests/dictation-handoff.browser.cjs tests/dictation-live.browser.cjs tests/dictation-quiet.browser.cjs tests/mobile-capture-layout.browser.cjs"
+    "test:dictation": "node --test --test-concurrency=2 tests/voice-preview.test.mjs tests/dictation-english.browser.cjs tests/dictation-integrity.browser.cjs tests/dictation-fallback.browser.cjs tests/dictation-visible.browser.cjs tests/dictation-stall.browser.cjs tests/dictation-workspace.browser.cjs tests/dictation-opening.browser.cjs tests/dictation-iphone-start.browser.cjs tests/dictation-opening-record.browser.cjs tests/dictation-handoff.browser.cjs tests/dictation-live.browser.cjs tests/dictation-quiet.browser.cjs tests/mobile-capture-layout.browser.cjs"
   }
 }

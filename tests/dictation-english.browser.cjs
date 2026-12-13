@@ -33,6 +33,8 @@ const { chromium } = require('playwright');
         await page.locator('#openingVoice').click();
         assert.equal(await page.evaluate(() => window.speechLanguage), 'en-US');
         await say('ええと ' + opening);
+        await say('Šats?');
+        assert.equal(await page.locator('#openingText').inputValue(), opening);
         await page.locator('#openingVoice').click();
 
         // The live hypothesis and final result can both contain an isolated filler.
@@ -47,6 +49,11 @@ const { chromium } = require('playwright');
         await say('ええと。はい。', false);
         assert.equal(await field.inputValue(), first);
         await say('ええと。はい。');
+        // A detached syllable can arrive in a separate result, in either Unicode form.
+        await say('S\u030Cats?', false);
+        assert.equal(await field.inputValue(), first);
+        await say('Šats?');
+        assert.equal(await field.inputValue(), first);
         const second = 'José measured 2¼″ of trim at 12.5% moisture.';
         await say('ええと José measured 2¼″ of trim はい at 12.5% moisture.');
         const expected = first + ' ' + second;
@@ -75,6 +82,7 @@ const { chromium } = require('playwright');
         assert.equal(await page.evaluate(() => navigator.language), 'ja-JP');
         assert.equal(await page.evaluate(() => window.speechLanguage), 'en-US');
         await say('Front elevation. 嗯 No damage here.');
+        await say('Šats?');
         await say('はい。');
         await guidedMic.click();
         const guidedNotes = page.locator('#guidedNotes');

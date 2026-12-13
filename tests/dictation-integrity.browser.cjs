@@ -8,7 +8,7 @@ const { chromium } = require('playwright');
         const page = await browser.newPage({ viewport: { width: 390, height: 720 } });
         const base = process.env.APEX_TEST_URL || 'http://127.0.0.1:8000';
         const capture = base + '/inspection-capture.html';
-        const stray = 'チャンネル登録をお願いいたします。';
+        const stray = 'Šats? チャンネル登録をお願いいたします。';
         const finding = 'Bathroom overview. The vanity is 36 inches wide.';
         await page.addInitScript(() => {
             window.SpeechRecognition = class {
@@ -27,9 +27,9 @@ const { chromium } = require('playwright');
             InspectionStore.saveObservation({ ...field, id: 'mixed', details: finding.replace(' The', ' 嗯 The') + '\n' + stray });
             InspectionStore.saveObservation({ ...field, id: 'noise', details: stray });
             InspectionStore.saveObservation({ ...field, id: 'typed', dictated: false, details: 'Typed label ' + stray });
-            InspectionStore.note('fieldDraft', { dictated: true, details: 'Door casing. 嗯 Tape visible.' });
+            InspectionStore.note('fieldDraft', { dictated: true, details: 'Door casing. Šats? Tape visible.' });
             const id = await InspectionStore.saveFieldRecording(InspectionStore.get().id, {
-                ...field, details: '', audioPreview: '嗯、はい。', cameraShots: [{ at: 100 }, { at: 2200 }]
+                ...field, details: '', audioPreview: 'Šats? 嗯、はい。', cameraShots: [{ at: 100 }, { at: 2200 }]
             }, new Blob(['test clip'], { type: 'audio/webm' }));
             window.sessionStorage.setItem('clip', id);
             localStorage.setItem('chatgpt_api_key', 'sk-test');
@@ -60,6 +60,7 @@ const { chromium } = require('playwright');
         assert.doesNotMatch(report, /嗯/);
         assert.ok(report.includes(finding) && report.includes(reading));
         assert.equal(report.split(stray).length, 2, 'only the deliberately typed phrase remains');
+        assert.doesNotMatch(report.replace(stray, ''), /Šats/);
         assert.equal(await page.locator('#reviewContent .review-note').count(), 3);
         await page.locator('#claimNotesOpen').click();
         await page.locator('#claimNotesFormat').selectOption('detailed');
@@ -67,6 +68,7 @@ const { chromium } = require('playwright');
         assert.match(summary, /3 saved inspector observations/);
         assert.doesNotMatch(summary, /嗯/);
         assert.equal(summary.split(stray).length, 2);
+        assert.doesNotMatch(summary.replace(stray, ''), /Šats/);
         assert.doesNotMatch(summary, /Damage in the kitchen/);
     } finally {
         await browser.close();

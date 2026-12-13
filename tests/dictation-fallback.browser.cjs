@@ -81,7 +81,10 @@ const { chromium } = require('playwright');
         let previews = 0;
         const spuriousText = 'チャンネル登録をお願いいたします。';
         const windowNote = 'I checked the front window.';
-        const timedClips = [['ご視聴ありがとうございました。', 'I checked 嗯 the front window.'], [spuriousText]];
+        const timedClips = [[
+            { text: 'Medición del baño.', language: 'es' },
+            { text: 'I checked 嗯 the front window. Šats?' }
+        ], [{ text: spuriousText }]];
         const previewClips = [];
         let previewText = 'Live words in the field.';
         let releaseTranscript;
@@ -101,8 +104,8 @@ const { chromium } = require('playwright');
                 const shots = await page.evaluate(() => Object.values(InspectionStore.get().observations)
                     .find(note => note.audioPending).cameraShots);
                 const clip = timedClips.shift();
-                const segments = clip.map((text, index) => ({ start: shots[index].at / 1000, text }));
-                return route.fulfill({ json: { text: clip.join(' '), segments } });
+                const segments = clip.map((entry, index) => ({ start: shots[index].at / 1000, ...entry }));
+                return route.fulfill({ json: { language: 'english', text: clip.map(s => s.text).join(' '), segments } });
             }
             const text = transcriptions === 4 ? await secondCameraTranscript : transcriptions === 5
                 ? 'I checked the baseboard.' : 'Front elevation. Downspout is aluminum and painted.';

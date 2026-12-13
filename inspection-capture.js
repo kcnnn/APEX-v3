@@ -1,5 +1,5 @@
-import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=10';
-import { recordingSegments, matchNarration } from './inspection-narration.js?v=3';
+import { startVoicePreview, transcriptionForm, englishTranscription } from './inspection-voice-preview.js?v=11';
+import { recordingSegments, matchNarration } from './inspection-narration.js?v=4';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
 import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=18';
 import { downspoutMaterialRecorded, downspoutPaintRecorded, elevationEdgeImages } from './inspection-downspout-evidence.js';
@@ -2039,11 +2039,14 @@ function setQueuedVoiceStatus(message) {
 }
 
 function recordingTranscript(result, timed) {
+    if (!englishTranscription(result)) return { text: '', segments: [] };
     const hasSegments = Array.isArray(result.segments) && result.segments.length;
     if (timed && (hasSegments || (Array.isArray(result.words) && result.words.length))) {
         // Keep the original timestamps. Rebuild the room context from the
         // accepted words so an ignored segment cannot influence another shot.
-        const segments = recordingSegments(hasSegments ? result : {
+        const segments = recordingSegments(hasSegments ? {
+            words: result.words, segments: result.segments.filter(englishTranscription)
+        } : {
             words: result.words, segments: [{ start: 0, text: result.text }]
         }, store.cleanFieldTranscript);
         // A missing clock must never drop accepted words from the room note.
@@ -3406,6 +3409,9 @@ ui.shutter.onclick = () => {
             : undefined;
         if (shot) shots.push(shot);
         void savePhoto(null, target, canvas, shot);
+        // Browser speech callbacks wait for the synchronous JPEG and thumbnail
+        // work. Recorded audio has its own clock and needs no adjustment.
+        if (shot && liveShots) shot.captureMs = performance.now() - at;
     } catch {
         canvas.width = canvas.height = 0;
         ui.captureStatus.textContent = 'Photo not captured. Try again or use Device camera.';

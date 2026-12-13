@@ -95,7 +95,12 @@ export function matchNarration(shots, segments, describe, isTask = () => false) 
     for (const part of parts) {
         const anchor = anchors.delete(part);
         const first = anchor ? Math.max(index, previousAnchor + 1) : index;
-        const distance = i => Math.abs(shots[i].at - part.at);
+        // A live result queued during capture can only arrive once the
+        // shutter handler returns. Count that interval as part of this shot.
+        const distance = i => {
+            const elapsed = part.at - shots[i].at;
+            return elapsed < 0 ? -elapsed : Math.max(0, elapsed - (shots[i].captureMs || 0));
+        };
         while (index + 1 < shots.length && distance(index + 1) < distance(index)) index++;
         // Prefer distinct frames for consecutive subjects, but don't move a
         // description across a long pause just to fill a silent frame.
