@@ -62,14 +62,16 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
 
     const queued = [];
     const passages = [];
-    let source, processor, track, watchdog, startup, request, flushed;
+    let source, processor, track, watchdog, startup, request, retryTimer, flushed;
     let stopped = false;
     let usingFallback = false;
     let blocked = false;
     let lastInput, lastSignal;
     let reconnected = false;
     let missingSignal = false;
-    let noiseFloor = 0.002;
+    // Treat the very first frames like speech after a quiet pause. Starting
+    // at the maximum threshold makes a soft first word calibrate itself out.
+    let noiseFloor = 0;
     let backup = [];
     let backupLength = 0;
     let audibleInput = false;
@@ -108,7 +110,9 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
         if (stopped) return;
         stopped = true;
         clearTimeout(startup);
+        clearTimeout(retryTimer);
         clearInterval(watchdog);
+        window.removeEventListener('online', transcribe);
         document.removeEventListener('click', resume);
         track?.removeEventListener('unmute', resume);
         request?.abort();
@@ -128,7 +132,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
     };
 
     async function transcribe() {
-        if (request || stopped || blocked) return;
+        if (request || retryTimer || stopped || blocked) return;
         while (queued.length && !stopped && !blocked) {
             if (!navigator.onLine || !window.isAPIKeyConfigured()) {
                 onStatus('Recording · Live text unavailable', 'Audio will be saved on this device.');
@@ -136,13 +140,15 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
             }
             // Safari versions without AbortSignal.any still need a cancellable
             // request. A timeout must release the queue for the next phrase.
+            const clip = queued.shift();
             const controller = new AbortController();
             request = controller;
-            const timer = setTimeout(() => controller.abort(), 10000);
+            const timer = setTimeout(() => controller.abort(), 4800);
+            let response;
             try {
                 if (!passages.length) onStatus('Transcribing…', 'Listening for words…');
-                const form = transcriptionForm(waveFile(queued.shift(), rate), 'live-voice.wav');
-                const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+                const form = transcriptionForm(clip.file, 'live-voice.wav');
+                response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
                     method: 'POST', body: form,
                     headers: { Authorization: 'Bearer ' + window.getAPIKey() },
                     signal: controller.signal
@@ -163,7 +169,19 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                 }
                 onStatus(passages.length ? 'Live dictation' : 'Recording · No words recognized yet', 'Listening for speech…');
             } catch {
-                if (!stopped) onStatus('Recording · Live text delayed', 'The full recording will be checked after you stop.');
+                if (stopped) return;
+                // A short phrase may be the only one in a take. Give it one
+                // retry without waiting for more speech or delaying a backlog.
+                const transient = !response || response.status === 408 || response.status >= 500;
+                if (transient && !clip.retried && !queued.length) {
+                    queued.push({ file: clip.file, retried: true });
+                    retryTimer = setTimeout(() => {
+                        retryTimer = undefined;
+                        void transcribe();
+                    }, 300);
+                    return;
+                }
+                onStatus('Recording · Live text delayed', 'The full recording will be checked after you stop.');
             } finally {
                 clearTimeout(timer);
                 request = undefined;
@@ -213,14 +231,17 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
         length += samples.length;
         // Keep a little leading silence. An isolated word after a long
         // pause should start a fresh phrase rather than straddle two clips.
-        if (!voiced && length > rate * 0.3) length -= parts.shift().length;
-        const phraseEnd = voiced >= rate * 0.12 && quiet >= rate * 0.3;
-        if (length < rate * (passages.length ? 2.5 : 1.6) && !(phraseEnd && length >= rate)) return;
-        if (voiced >= rate * 0.12) {
-            if (queued.length === 2) queued.shift();
-            queued.push(previewPhrase(join(parts)));
-            void transcribe();
-        }
+        while (!voiced && length > rate * 0.3) length -= parts.shift().length;
+        if (voiced < rate * 0.12) return;
+        // Send the first words promptly, then use longer phrases for context.
+        // Count actual voiced samples separately from the leading silence and
+        // bound the wait even when the speaker pauses between every word.
+        const target = rate * (passages.length ? 1.5 : 0.9);
+        const phraseEnd = quiet >= rate * 0.25 && length >= rate * 0.6;
+        if (!phraseEnd && voiced < target && length < target + rate * 0.3) return;
+        if (queued.length === 2) queued.shift();
+        queued.push({ file: waveFile(previewPhrase(join(parts)), rate) });
+        void transcribe();
         parts = [];
         length = voiced = quiet = 0;
     }
@@ -254,6 +275,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                 track = microphone.getAudioTracks()[0];
                 track.addEventListener('unmute', resume);
                 document.addEventListener('click', resume);
+                window.addEventListener('online', transcribe);
                 resume();
                 source = audio.createMediaStreamSource(microphone);
                 lastInput = lastSignal = performance.now();

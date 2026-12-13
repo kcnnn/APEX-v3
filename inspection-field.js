@@ -60,7 +60,50 @@
     function guidedUrl(item, params = {}) {
         return 'inspection-workspace.html?' + new URLSearchParams({ stage: guidedStageFor(item), ...params });
     }
-    window.InspectionField = { sections, escape, narrative, currentSection, sectionProgress, componentsBySection, guidedStageFor, guidedUrl };
+    // Web Speech sends the whole take each time, including previously
+    // finalized phrases. Paint only the replaceable tail in the note itself.
+    function liveDictation(editor, commit) {
+        let confirmed = editor.value;
+        let displayed = confirmed;
+        let accepted = 0;
+        let shown = 0;
+        function write(text) {
+            displayed = editor.value = text.slice(0, editor.maxLength);
+            editor.scrollTop = editor.scrollHeight;
+        }
+        editor.scrollIntoView({ block: 'nearest' });
+        return {
+            update(results) {
+                // A correction made while listening wins over late revisions.
+                if (editor.value !== displayed) {
+                    confirmed = displayed = editor.value;
+                    accepted = shown;
+                }
+                const changes = Array.from(results).slice(accepted);
+                if (!changes.length) return; // WebKit can retract interim speech on Stop.
+                shown = results.length;
+                const final = changes.filter(result => result.isFinal);
+                accepted += final.length;
+                const words = parts => parts.map(result => InspectionStore.cleanFieldTranscript(result[0].transcript))
+                    .filter(Boolean).join(' ');
+                const settled = words(final);
+                const draft = words(changes.slice(final.length));
+                if (settled) {
+                    write([confirmed.trimEnd(), settled].filter(Boolean).join(' '));
+                    confirmed = displayed;
+                    commit();
+                }
+                if (draft) write([confirmed.trimEnd(), draft].filter(Boolean).join(' '));
+                else if (!settled) write(confirmed);
+            },
+            finish(cancelled = false) {
+                if (editor.value !== displayed || displayed === confirmed) return;
+                if (cancelled) write(confirmed);
+                else commit();
+            }
+        };
+    }
+    window.InspectionField = { sections, escape, narrative, currentSection, sectionProgress, componentsBySection, guidedStageFor, guidedUrl, liveDictation };
 
     function formMarkup() {
         return `<form id="fieldNoteForm" class="field-form">
@@ -593,29 +636,34 @@
             if (listening) { recognition.stop(); return; }
             const session = ++voiceSession;
             let receivedSpeech = false, speechFailed = false;
+            const transcript = liveDictation(field('details'), () => {
+                receivedSpeech = true;
+                dictated = true;
+                aiReview = null;
+                renderReview();
+                update();
+            });
             recognition = new Speech(); recognition.lang = 'en-US'; recognition.continuous = true; recognition.interimResults = true;
-            recognition.onstart = () => { listening = true; form.querySelector('[type="submit"]').disabled = true; dictate.textContent = 'Stop dictation'; voice.textContent = 'Listening… Stop dictation before saving.'; };
-            recognition.onresult = event => {
+            recognition.onstart = () => {
                 if (session !== voiceSession) return;
-                let interim = '';
-                for (let i = event.resultIndex; i < event.results.length; i++) {
-                    const text = InspectionStore.cleanFieldTranscript(event.results[i][0].transcript);
-                    if (!text) continue;
-                    if (event.results[i].isFinal) {
-                        receivedSpeech = true;
-                        field('details').value = `${field('details').value.trim()} ${text}`.trim(); dictated = true; aiReview = null; renderReview(); update();
-                    } else interim = [interim, text].filter(Boolean).join(' ');
-                }
-                voice.textContent = interim || 'Listening…';
+                voice.textContent = 'Listening…';
+                field('details').scrollIntoView({ block: 'nearest' });
+            };
+            recognition.onresult = event => {
+                if (session === voiceSession && !speechFailed) transcript.update(event.results);
             };
             recognition.onerror = event => {
                 if (session !== voiceSession) return;
                 speechFailed = true;
+                transcript.finish(true);
                 listening = false; form.querySelector('[type="submit"]').disabled = false; dictate.textContent = 'Start dictation';
                 voice.textContent = `Dictation stopped (${event.error}). Your typed notes are kept; try again or type.`;
             };
             recognition.onend = () => {
                 if (session !== voiceSession) return;
+                voiceSession++;
+                recognition = undefined;
+                transcript.finish(speechFailed);
                 listening = false; form.querySelector('[type="submit"]').disabled = false; dictate.textContent = 'Start dictation';
                 if (!voice.textContent.startsWith('Dictation stopped')) voice.textContent = 'Stopped. Review the text before saving.';
                 const shouldFill = receivedSpeech && !speechFailed && !document.hidden;

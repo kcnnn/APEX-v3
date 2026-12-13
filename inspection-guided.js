@@ -40,6 +40,7 @@ const stageReviews = new Map();
 const running = new Map();
 let timer;
 let recognition;
+let liveNotes;
 let microphoneActive = false;
 let continueAfterDictation = false;
 let dictationStopTimer;
@@ -960,10 +961,13 @@ ui.Next.onclick = () => {
     advance();
 };
 
-function finishDictation(session) {
+function finishDictation(session, cancelled = false) {
     if (recognition !== session) return;
     clearTimeout(dictationStopTimer);
     recognition = undefined;
+    liveNotes.finish(cancelled);
+    liveNotes = undefined;
+    ui.PhotoViewer.before(ui.Photos);
     microphoneActive = false;
     ui.Mic.textContent = 'Dictate notes';
     ui.Mic.setAttribute('aria-pressed', 'false');
@@ -985,22 +989,26 @@ ui.Mic.onclick = () => {
     const session = new SpeechRecognition();
     recognition = session;
     session.continuous = true;
+    session.interimResults = true;
     session.lang = 'en-US';
+    // Keep the mic and transcript together even with several rows of photos.
+    ui.MicStatus.after(ui.Photos);
+    liveNotes = InspectionField.liveDictation(ui.Notes, () => {
+        try { saveNotes(true); } catch { /* The shared store reports write failures. */ }
+    });
     session.onresult = event => {
         if (recognition !== session || store.get().id !== recordId) return;
-        const words = Array.from(event.results).slice(event.resultIndex)
-            .filter(result => result.isFinal).map(result => store.cleanFieldTranscript(result[0].transcript)).filter(Boolean);
-        if (!words.length) return;
-        ui.Notes.value = [ui.Notes.value.trim(), ...words].filter(Boolean).join(' ').slice(0, ui.Notes.maxLength);
-        try { saveNotes(true); } catch { /* The shared store reports write failures. */ }
+        liveNotes.update(event.results);
     };
     session.onerror = () => {
         if (recognition !== session) return;
         ui.MicStatus.textContent = 'Dictation was interrupted. Try the microphone again or type your observations.';
+        finishDictation(session, true);
     };
     session.onend = () => finishDictation(session);
     try {
         session.start();
+        if (recognition !== session) return;
         microphoneActive = true;
         ui.Mic.textContent = 'Stop dictation';
         ui.Mic.setAttribute('aria-pressed', 'true');
@@ -1009,7 +1017,6 @@ ui.Mic.onclick = () => {
         scheduleCheck();
     } catch {
         session.onerror();
-        session.onend();
     }
 };
 

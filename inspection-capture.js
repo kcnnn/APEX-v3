@@ -1,4 +1,4 @@
-import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=7';
+import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=8';
 import { recordingSegments, matchNarration } from './inspection-narration.js?v=3';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
 import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=18';
@@ -160,7 +160,8 @@ const persist = () => {
     store.note('fieldCapture', session);
 };
 function cameraFrameReady() {
-    const track = stream?.getVideoTracks()[0];
+    if (!stream || ui.preview.srcObject !== stream) return false;
+    const track = stream.getVideoTracks()[0];
     return track?.readyState === 'live' && !track.muted && ui.preview.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
         ui.preview.videoWidth > 0 && ui.preview.videoHeight > 0;
 }
@@ -1356,8 +1357,12 @@ async function selectShot(item, original, followup) {
             ui.captureStatus.textContent = 'Camera interrupted. Open the camera to continue.';
         };
         if (session.loss === 'water' || item.room || item.pendingLocation) waterCaptureGroup = crypto.randomUUID();
-        ui.preview.srcObject = stream;
+        // WebKit can stall autoplay on a hidden video. Lay out the
+        // viewfinder before attaching the stream so the first frame can
+        // enable both the shutter and the waiting microphone.
         renderCamera();
+        void ui.preview.offsetHeight;
+        ui.preview.srcObject = stream;
     } catch {
         queuedCameraStart = undefined;
         if (cameraVoiceActive) stopVoice();
@@ -2259,7 +2264,7 @@ async function recordOfflineVoice(target, batch, { camera = false, microphoneReq
             recording = undefined;
             cameraVoiceActive = false;
             const preview = audio ? holdVoicePreview(target, job.previewText) : undefined;
-            restoreAfterRecording(camera);
+            restoreAfterRecording(camera || !!stream);
             setVoiceState(ui.voice, 'idle');
             if (!audio) {
                 recoverVoiceText(target, job.previewText, job.cameraShots, batch,
@@ -2608,6 +2613,7 @@ function setOpeningListening(listening) {
     showOpeningFallback();
     ui.openingText.readOnly = listening;
     ui.openingFallback.toggleAttribute('data-listening', listening);
+    if (listening) followLiveText(ui.openingText);
 }
 
 // The opening defines the inspection. Share the field recorder's live
@@ -2691,7 +2697,7 @@ function setVoiceState(button, state) {
     updateSectionQuestion();
 }
 
-function startVoice(button, status, save, onUnavailable, camera, retriedOpening = false) {
+function startVoice(button, status, save, onUnavailable, camera, continuation = {}) {
     if (recognition || openingRecording || !SpeechRecognition) return;
     const fieldDictation = button === ui.voice;
     let speech;
@@ -2711,7 +2717,7 @@ function startVoice(button, status, save, onUnavailable, camera, retriedOpening 
     speech.lang = 'en-US';
     speech.continuous = true;
     speech.interimResults = true;
-    const startingText = camera?.transcript || (fieldDictation && !camera ? ui.voiceText.value.trim() : '');
+    const startingText = camera?.transcript || (fieldDictation && !camera ? continuation.prefix ?? ui.voiceText.value.trim() : '');
     const wordTimes = [];
     if (fieldDictation) {
         showLiveField();
@@ -2719,7 +2725,7 @@ function startVoice(button, status, save, onUnavailable, camera, retriedOpening 
     } else {
         setOpeningListening(true);
     }
-    const openingDraft = !fieldDictation ? ui.openingText.value.trim() : '';
+    const openingDraft = !fieldDictation ? continuation.prefix ?? ui.openingText.value.trim() : '';
     const withStartingText = text => [startingText, text].filter(Boolean).join(' ');
     const withOpeningDraft = text => [openingDraft, text].filter(Boolean).join('\n');
     const releaseEditor = () => {
@@ -2728,25 +2734,43 @@ function startVoice(button, status, save, onUnavailable, camera, retriedOpening 
             return;
         }
         if (camera) restoreAfterRecording(true);
-        else restoreFieldEditor(false);
+        else {
+            // A voice note can start before the camera. Its editor must
+            // stay in the dock while the rest of the page is hidden.
+            cameraVoiceActive = false;
+            if (!stream && !opening) restoreFieldEditor(false);
+        }
     };
-    let transcript = '';
-    let draft = '';
+    const previousWords = continuation.words || '';
+    let transcript = previousWords;
+    let draft = previousWords;
     let permissionBlocked = false;
     let errorCode;
     let speechTimer;
     let endingStalledSpeech = false;
     let inputStarted = false;
+    let awaitingWords = false;
+    let flushingPhrase = false;
     // Safari can omit start, result or end. Only time an expected event,
     // never a pause while the inspector is framing photos.
     function expectSpeechEvent(delay, timeoutCode = 'timeout') {
-        if ((fieldDictation && !camera) || camera?.backup || recognition !== speech || stopRequested || endingStalledSpeech) return;
+        if (recognition !== speech || stopRequested || endingStalledSpeech) return;
+        if (camera?.backup && !flushingPhrase && timeoutCode !== 'phrase') return;
         clearTimeout(speechTimer);
-        if (camera && timeoutCode !== 'no-input' && !offlineRecordingAvailable()) return;
+        if (camera && timeoutCode === 'timeout' && !offlineRecordingAvailable() && !flushingPhrase) return;
         speechTimer = setTimeout(() => {
             if (recognition !== speech || stopRequested) return;
+            if (timeoutCode === 'phrase') {
+                if (camera?.backup && camera.liveText && camera.liveText !== startingText) return;
+                // Some recognizers ignore interimResults and only send text
+                // on stop(). Request those words before considering abort.
+                flushingPhrase = true;
+                expectSpeechEvent(1500);
+                try { speech.stop(); } catch { /* The release timer still applies. */ }
+                return;
+            }
             endingStalledSpeech = true;
-            errorCode ||= timeoutCode;
+            if (!flushingPhrase || awaitingWords) errorCode ||= timeoutCode;
             // Wait for the old recognizer to release the mic before retrying
             // or switching to the recorder. WebKit can omit the end callback.
             speechTimer = setTimeout(() => speech.onend(), 750);
@@ -2763,10 +2787,10 @@ function startVoice(button, status, save, onUnavailable, camera, retriedOpening 
             clearTimeout(speechTimer);
             // A started speech service isn't proof it received the mic.
             // Give a silent startup one fresh recognizer in the same take.
-            if (!fieldDictation || (camera && isAppleDevice() && !camera.transcript)) {
+            if (!previousWords && (!fieldDictation || (isAppleDevice() && !camera?.transcript))) {
                 status.textContent = 'Waiting for audio…';
-                if (!retriedOpening && !camera?.retriedStartup) expectSpeechEvent(3000, 'no-input');
-                else if (!fieldDictation || (navigator.onLine && window.isAPIKeyConfigured())) expectSpeechEvent(5000);
+                if (!continuation.retried && !camera?.retriedStartup) expectSpeechEvent(3000, 'no-input');
+                else if (!camera || (navigator.onLine && window.isAPIKeyConfigured())) expectSpeechEvent(5000);
             } else status.textContent = 'Listening…';
         }
     };
@@ -2776,10 +2800,15 @@ function startVoice(button, status, save, onUnavailable, camera, retriedOpening 
         clearTimeout(speechTimer);
         status.textContent = 'Listening…';
     }
-    speech.onaudiostart = speech.onsoundstart = confirmInput;
-    speech.onspeechstart = () => {
+    speech.onaudiostart = confirmInput;
+    speech.onsoundstart = speech.onspeechstart = () => {
         confirmInput();
-        if (!errorCode) expectSpeechEvent(6000);
+        if (errorCode || awaitingWords || flushingPhrase) return;
+        awaitingWords = true;
+        expectSpeechEvent(2200, 'phrase');
+    };
+    speech.onsoundend = speech.onspeechend = () => {
+        if (awaitingWords && !flushingPhrase && !errorCode) expectSpeechEvent(300, 'phrase');
     };
     speech.onresult = event => {
         if (recognition !== speech) return;
@@ -2805,28 +2834,29 @@ function startVoice(button, status, save, onUnavailable, camera, retriedOpening 
             if (camera.results.length) camera.lastResults = camera.results;
         }
         const finalText = results.filter(result => result.isFinal && result.text).map(result => result.text).join(' ');
-        const partialText = results.map(result => result.text).filter(Boolean).join(' ');
+        const words = results.map(result => result.text).filter(Boolean).join(' ');
+        if (!words) return;
+        const partialText = [previousWords, words].filter(Boolean).join(' ');
         // WebKit can retract the last interim phrase during Stop, leaving
         // only the unchanged final prefix and dropping the room name.
         if (!fieldDictation && stopRequested && partialText === transcript && draft.startsWith(transcript + ' ')) return;
-        if (finalText) transcript = finalText;
-        if (partialText) draft = partialText;
-        if (partialText) {
-            confirmInput();
-            if (!endingStalledSpeech && !errorCode) clearTimeout(speechTimer);
-            if (fieldDictation) {
-                if (camera) {
-                    camera.backup?.preview?.stop();
-                    camera.liveText = [startingText, partialText].filter(Boolean).join(' ');
-                    camera.confirmedText = withStartingText(finalText);
-                    refreshVoiceField();
-                } else {
-                    setDictationText(ui.voiceText, withStartingText(partialText));
-                }
+        if (finalText) transcript = [previousWords, finalText].filter(Boolean).join(' ');
+        awaitingWords = false;
+        draft = partialText;
+        confirmInput();
+        if (!flushingPhrase && !endingStalledSpeech && !errorCode) clearTimeout(speechTimer);
+        if (fieldDictation) {
+            if (camera) {
+                camera.backup?.preview?.stop();
+                camera.liveText = [startingText, partialText].filter(Boolean).join(' ');
+                camera.confirmedText = withStartingText(finalText);
+                refreshVoiceField();
             } else {
-                openingSpeechWorked = true;
-                setDictationText(ui.openingText, withOpeningDraft(partialText));
+                setDictationText(ui.voiceText, withStartingText(partialText));
             }
+        } else {
+            openingSpeechWorked = true;
+            setDictationText(ui.openingText, withOpeningDraft(partialText));
         }
     };
     speech.onerror = event => {
@@ -2905,12 +2935,20 @@ function startVoice(button, status, save, onUnavailable, camera, retriedOpening 
             finishCameraDictation();
             return;
         }
+        // An internal phrase boundary is not the inspector pressing Stop.
+        // Keep the opening or standalone field and save only the whole take.
+        if (flushingPhrase && !awaitingWords && !stopRequested && !errorCode && draft) {
+            startVoice(button, status, save, onUnavailable, undefined, {
+                prefix: fieldDictation ? startingText : openingDraft, words: draft
+            });
+            return;
+        }
         if (!fieldDictation) {
             // A silent first start can be transient. Retry the browser once
             // after it releases the mic. Never restart a stopped or denied mic.
             if (!draft && !stopRequested && !permissionBlocked) {
-                if (!retriedOpening && (!errorCode || ['no-input', 'no-speech', 'timeout', 'aborted'].includes(errorCode))) {
-                    startVoice(button, status, save, onUnavailable, undefined, true);
+                if (!continuation.retried && (!errorCode || ['no-input', 'no-speech', 'timeout', 'aborted'].includes(errorCode))) {
+                    startVoice(button, status, save, onUnavailable, undefined, { retried: true });
                     return;
                 }
                 if (openingRecorderAvailable()) {
@@ -2930,7 +2968,18 @@ function startVoice(button, status, save, onUnavailable, camera, retriedOpening 
             }
             return;
         }
+        if (!stopRequested && !permissionBlocked && !draft && isAppleDevice()) {
+            if (!continuation.retried && ['no-input', 'timeout'].includes(errorCode)) {
+                startVoice(button, status, save, onUnavailable, undefined, { retried: true });
+                return;
+            }
+            if (openingRecorderAvailable() && !clarifyingLocation && !startingText) {
+                void recordOfflineVoice(activeItem(), fieldNoteBatch, { camera: !!stream, restart: true });
+                return;
+            }
+        }
         releaseEditor();
+        if (stopRequested && draft) transcript = draft;
         if (transcript) {
             setVoiceState(button, 'idle');
             try {
@@ -3089,7 +3138,8 @@ function bindDictation(button, status, save, onUnavailable) {
             fieldNoteBatch = target === automatic
                 ? (clarifyingLocation && fieldNoteBatch) || ensurePhotoBatch()
                 : undefined;
-            if (offlineRecordingAvailable() && (!navigator.onLine || preferLocalRecording || !SpeechRecognition)) {
+            if (offlineRecordingAvailable() && (!navigator.onLine || preferLocalRecording || !SpeechRecognition ||
+                (session.openingRecorder && window.isAPIKeyConfigured() && !clarifyingLocation))) {
                 void recordOfflineVoice(target, fieldNoteBatch);
                 return;
             }
@@ -3117,13 +3167,37 @@ function showOpeningFallback() {
 function setDictationText(editor, text) {
     editor.value = text;
     editor.scrollTop = editor.scrollHeight;
+    if (editor.readOnly) followLiveText(editor);
 }
 
-// WebKit can rewrap a long draft after the camera opens or rotates without
-// delivering another speech event. Leave the editable note's scroll alone.
-new ResizeObserver(() => {
-    if (ui.voiceText.readOnly) ui.voiceText.scrollTop = ui.voiceText.scrollHeight;
-}).observe(ui.voiceText);
+// WebKit can rewrap the text after the value changes or the toolbar
+// resizes. Follow the last line after layout, without opening the keyboard.
+const pendingCaptions = new Set();
+function followLiveText(editor) {
+    if (pendingCaptions.has(editor)) return;
+    pendingCaptions.add(editor);
+    requestAnimationFrame(() => {
+        pendingCaptions.delete(editor);
+        if (!editor.readOnly || !editor.getClientRects().length) return;
+        editor.scrollTop = editor.scrollHeight;
+        if (stream) return; // The viewfinder has its own fixed caption row.
+        const mic = editor === ui.openingText ? ui.openingVoice : ui.voice;
+        if (!mic.hasAttribute('data-recording')) return;
+        const rect = editor.getBoundingClientRect();
+        const top = window.visualViewport?.offsetTop || 0;
+        const bottom = top + (window.visualViewport?.height || innerHeight);
+        if (rect.bottom > bottom || rect.top < top) editor.scrollIntoView({ block: 'nearest' });
+    });
+}
+const followCaptions = () => {
+    for (const editor of [ui.openingText, ui.voiceText]) {
+        if (editor.readOnly) followLiveText(editor);
+    }
+};
+const captionResize = new ResizeObserver(followCaptions);
+captionResize.observe(ui.openingText);
+captionResize.observe(ui.voiceText);
+window.visualViewport?.addEventListener('resize', followCaptions);
 
 function showLiveField() {
     if (ui.voiceFallback.parentElement !== ui.captureDock) ui.cameraInfo.before(ui.voiceFallback);
@@ -3131,6 +3205,7 @@ function showLiveField() {
     ui.voiceText.readOnly = true;
     ui.voiceText.placeholder = 'Describe what you see…';
     ui.voiceFallback.dataset.listening = '';
+    followLiveText(ui.voiceText);
 }
 
 function restoreFieldEditor(hide) {
