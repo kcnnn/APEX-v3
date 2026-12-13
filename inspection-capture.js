@@ -1214,6 +1214,8 @@ ui.reviewLocationPrompt.onclick = () => {
     if (photo) void openReviewPhoto(photo.id);
 };
 
+const noSpeechMessage = 'No speech recognized. Dictate the note again.';
+
 function renderReviewNotes() {
     const record = store.get();
     const entries = Object.values(record.observations);
@@ -1239,52 +1241,33 @@ function renderReviewNotes() {
             row.append(heading);
         }
         const text = document.createElement('p');
-        text.textContent = note.audioPreview ? 'Draft · ' + note.audioPreview
-            : note.audioNeedsReview ? 'Couldn’t confirm speech in this recording.'
-            : isGrouped(place) && !note.audioPending ? sectionTranscript(place, record)
-            : note.details?.trim() || 'Voice recording saved on this device.';
+        const draft = (note.audioPending || note.audioNeedsReview) && note.audioPreview;
+        text.textContent = draft ? 'Draft · ' + draft
+            : note.audioNeedsReview ? noSpeechMessage
+            : note.audioPending ? 'Transcription pending.'
+            : isGrouped(place) ? sectionTranscript(place, record) : note.details.trim();
         row.append(text);
-        if (note.audioPending || note.audioNeedsReview) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.textContent = 'Play voice note';
-            button.onclick = async () => {
-                let url;
+        if (draft) {
+            const keep = document.createElement('button');
+            keep.type = 'button';
+            keep.textContent = 'Save draft as note';
+            keep.onclick = () => {
+                const current = store.get();
+                const saved = current.observations[note.id];
+                if (current.id !== recordId || !saved?.audioPreview || saved.details) return;
                 try {
-                    const blob = await store.readStoredAsset(note.audioKey);
-                    if (!blob) throw new Error();
-                    url = URL.createObjectURL(blob);
-                    const audio = new Audio(url);
-                    audio.addEventListener('ended', () => URL.revokeObjectURL(url), { once: true });
-                    await audio.play();
-                } catch {
-                    if (url) URL.revokeObjectURL(url);
-                    text.textContent = 'Unable to play the saved recording.';
+                    // A live draft has no word timestamps. Never distribute
+                    // its text among several photos as if it were timed.
+                    const one = saved.cameraShots?.length === 1 && saved.cameraShots[0];
+                    saveVoiceNote(saved.audioPreview, subjectFor(saved.fieldCaptureShot), true,
+                        saved, one ? one.batch : saved.fieldCaptureBatch, one || undefined);
+                    releaseVoicePreview(saved.id);
+                    render();
+                } catch (error) {
+                    text.textContent = error.message;
                 }
             };
-            row.append(button);
-            if (note.audioPreview) {
-                const keep = document.createElement('button');
-                keep.type = 'button';
-                keep.textContent = 'Save draft as note';
-                keep.onclick = () => {
-                    const current = store.get();
-                    const saved = current.observations[note.id];
-                    if (current.id !== recordId || !saved?.audioPreview || saved.details) return;
-                    try {
-                        // A live draft has no word timestamps. Never distribute
-                        // its text among several photos as if it were timed.
-                        const one = saved.cameraShots?.length === 1 && saved.cameraShots[0];
-                        saveVoiceNote(saved.audioPreview, subjectFor(saved.fieldCaptureShot), true,
-                            saved, one ? one.batch : saved.fieldCaptureBatch, one || undefined);
-                        releaseVoicePreview(saved.id);
-                        render();
-                    } catch (error) {
-                        text.textContent = error.message;
-                    }
-                };
-                row.append(keep);
-            }
+            row.append(keep);
         }
         return row;
     }));
@@ -2091,10 +2074,10 @@ async function transcribeSavedNotes() {
                         }
                         setQueuedVoiceStatus('Voice note transcribed and saved.');
                     } else {
-                        // Keep the original playable without sending the same quiet
-                        // clip back for transcription on every reconnect.
+                        // Keep any live draft for review. Don't resubmit a quiet
+                        // clip for transcription on every reconnect.
                         store.saveObservation({ ...pending, audioPending: false, audioNeedsReview: true }, { clearDraft: false });
-                        setQueuedVoiceStatus('Couldn’t confirm speech. Play the recording in Review.');
+                        setQueuedVoiceStatus(pending.audioPreview ? 'Check the draft transcript in Review.' : noSpeechMessage);
                     }
                     releaseVoicePreview(note.id);
                 } catch {

@@ -119,9 +119,13 @@ const { chromium } = require('playwright');
         await page.locator('#reviewPhotoDialog').getByRole('button', { name: 'Close' }).click();
         await page.reload();
         await page.getByRole('button', { name: 'Review', exact: true }).click();
-        const recordings = page.locator('#reviewNoteList').getByText('Voice recording saved on this device.', { exact: true });
-        await recordings.first().waitFor();
-        assert.equal(await recordings.count(), 3);
+        const reviewNotes = page.locator('#reviewNoteList');
+        const pending = reviewNotes.getByText('Transcription pending.', { exact: true });
+        await pending.first().waitFor();
+        assert.equal(await pending.count(), 3);
+        assert.equal(await reviewNotes.locator('audio, button').count(), 0);
+        assert.equal(await page.evaluate(() => Object.keys(InspectionStore.getForReport().observations).length), 0,
+            'pending recordings are not inspector observations');
         assert.equal(await page.evaluate(() => Object.values(InspectionStore.get().photos).at(-1).label), 'Roof · Front slope');
         await context.setOffline(false);
         await page.waitForFunction(() => {
@@ -135,6 +139,9 @@ const { chromium } = require('playwright');
             'Elevation · Front · Overview', 'Elevation · Front · Window · Close-up', 'Roof · Front slope · Shingle · Close-up'
         ]);
         assert.equal(transcriptions, 3);
+        await pending.first().waitFor({ state: 'detached' });
+        for (const text of words) await reviewNotes.getByText(text, { exact: true }).waitFor();
+        assert.equal(await reviewNotes.locator('audio, button').count(), 0);
         assert.deepEqual(await page.evaluate(() => Object.values(InspectionStore.get().observations)
             .filter(note => note.audioKey).map(note => note.details)), words);
         await context.setOffline(true);

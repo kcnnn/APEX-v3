@@ -229,7 +229,8 @@ const { chromium } = require('playwright');
         const earlierText = await field.inputValue();
         assert.ok(earlierText.endsWith(windowNote));
 
-        // A completely rejected clip stays playable without changing the earlier notes.
+        // Reject the live preview as well as the final clip so there is no draft to accept.
+        previewText = spuriousText;
         await recordPair();
         const result = await page.evaluate(async () => {
             const rejected = Object.values(InspectionStore.get().observations).at(-1);
@@ -243,7 +244,11 @@ const { chromium } = require('playwright');
         assert.equal(await field.inputValue(), earlierText);
         assert.ok(!(await page.locator('#savedFieldNotes').innerText()).includes(spuriousText));
         await page.getByRole('button', { name: 'Review', exact: true }).tap();
-        await page.getByRole('button', { name: 'Play voice note', exact: true }).waitFor();
+        const reviewNotes = page.locator('#reviewNoteList');
+        await reviewNotes.getByText('No speech recognized. Dictate the note again.', { exact: true }).waitFor();
+        assert.ok((await reviewNotes.innerText()).includes(windowNote));
+        assert.equal(await reviewNotes.getByRole('button', { name: /play/i }).count(), 0);
+        assert.equal(await reviewNotes.locator('audio').count(), 0);
         assert.equal(transcriptions, 8, 'review does not resubmit a rejected clip');
 
         console.log('Camera dictation restarts and appends live text while earlier clips finish transcribing.');

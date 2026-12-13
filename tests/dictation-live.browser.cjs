@@ -144,8 +144,15 @@ const { chromium } = require('playwright');
         await page.reload();
         assert.ok(!(await page.evaluate(() => JSON.stringify(InspectionStore.getForReport()))).includes(previews[3]));
         await page.locator('#reviewButton').tap();
-        await page.locator('#reviewNoteList').getByText('Draft · ' + previews[3], { exact: true }).waitFor();
+        const reviewNotes = page.locator('#reviewNoteList');
+        const draft = reviewNotes.getByText('Draft · ' + previews[3], { exact: true });
+        await draft.waitFor();
+        assert.deepEqual(await reviewNotes.locator('button').allTextContents(), ['Save draft as note']);
+        assert.equal(await reviewNotes.locator('audio').count(), 0);
         await page.getByRole('button', { name: 'Save draft as note' }).tap();
+        await draft.waitFor({ state: 'detached' });
+        assert.ok((await reviewNotes.innerText()).includes(previews[3]));
+        assert.equal(await reviewNotes.locator('audio, button').count(), 0);
         const accepted = await page.evaluate(() => {
             const record = InspectionStore.get();
             const latest = Object.values(record.photos).at(-1);

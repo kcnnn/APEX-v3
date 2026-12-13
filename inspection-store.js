@@ -150,7 +150,7 @@ function cleanSavedSpeech(note) {
     const details = englishSpeech(note.details);
     if (details === note.details) return;
     // Retain the original on this device. Only cleaned text goes into the
-    // field, photo context and report. Keep an empty recording playable.
+    // field, photo context and report.
     note.originalDictation ??= note.details;
     note.details = cleanFieldTranscript(details);
     if (!note.details && note.audioKey) {
@@ -358,7 +358,10 @@ window.InspectionStore = {
         const record = readCaptionedRecord();
         delete record.notes.fieldDraft;
         for (const [id, note] of Object.entries(record.observations)) {
-            if (!note.details && (note.audioNeedsReview || note.originalDictation)) delete record.observations[id];
+            if (!note.details && (note.audioPending || note.audioNeedsReview || note.originalDictation)) {
+                delete record.observations[id];
+                continue;
+            }
             delete note.originalDictation;
             delete note.audioPreview;
         }
