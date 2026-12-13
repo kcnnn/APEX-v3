@@ -1,7 +1,7 @@
 import { startVoicePreview, transcriptionForm, englishTranscription } from './inspection-voice-preview.js?v=11';
 import { recordingSegments, matchNarration } from './inspection-narration.js?v=4';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
-import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=18';
+import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, drawerCandidate, drawerArea, drawerFeatures, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=19';
 import { downspoutMaterialRecorded, downspoutPaintRecorded, elevationEdgeImages } from './inspection-downspout-evidence.js';
 import { preparePhoto } from './photo-import.js';
 import { cameraPhotoWarning } from './inspection-photo-quality.js';
@@ -637,7 +637,7 @@ function fieldFollowups(item, record, photos) {
 const cameraRequests = {
     texture: 'Take a close-up of the drywall texture',
     hinge: 'Photograph the cabinet hinge',
-    drawer: 'Photograph the drawer construction',
+    drawer: 'Show the drawer box, joint, or slide',
     baseboard: 'Measure the baseboard with a tape',
     casing: 'Measure the door casing with a tape',
     'supply-line': 'Photograph the supply line',
@@ -1141,8 +1141,9 @@ ui.confirmWaterEvidence.onsubmit = event => {
     if (record.id !== recordId || !photo || !subjectFor(photo.fieldCaptureShot).waterRoom || !manualWaterChecks[key]) return;
     try {
         const room = subjectFor(photo.fieldCaptureShot);
-        const area = record.notes['fieldPhotoReview:' + photo.revision]?.waterArea;
-        const label = waterRoomPhotoLabel(room, waterEvidenceLabel(key), key === 'moisture' ? area : '');
+        const area = key === 'drawer' ? drawerArea(photo.fieldCaptureCabinet, photoContext(record, { ...photo, id: openedReviewPhoto }, room))
+            : key === 'moisture' ? record.notes['fieldPhotoReview:' + photo.revision]?.waterArea : '';
+        const label = waterRoomPhotoLabel(room, waterEvidenceLabel(key), area);
         store.confirmPhotoEvidence(recordId, openedReviewPhoto, key, label);
         showReviewLabel(store.get().photos[openedReviewPhoto]);
         ui.reviewPhotoStatus.textContent = waterEvidenceLabel(key) + ' confirmed.';
@@ -1628,6 +1629,37 @@ function savedTrim(check) {
     return waterTrimKeys.find(key => check?.waterVerifiedTrim?.includes(key) && check.waterEvidence?.includes(key));
 }
 
+// Keep the second look independent of the provisional caption and transcript.
+// An unavailable check can be retried without losing the main photo review.
+async function verifyWaterDrawer(source) {
+    const { mediaType, base64Data } = window.parseDataUrl(source);
+    const response = await window.sendOpenAIRequest({
+        apiKey: window.getAPIKey(), signal: AbortSignal.timeout(15000),
+        payload: {
+            model: 'gpt-4.1', max_tokens: 80,
+            system: 'Inspect this image alone for drawer construction. Return box for the identifiable interior, sides, bottom or underside of an open or removed drawer, joint for a drawer corner or joinery, or slide for a drawer slide, runner or glide. One feature suffices, even in a tight crop or a view from above or below. A cabinet opening, fixed shelf, hinge, pull, closed drawer front, or distant cabinetry alone is none. Set clear true only if the feature is in focus and identifiable in detail. If uncertain return none and false.',
+            text: { format: { type: 'json_schema', name: 'water_drawer_check', strict: true, schema: {
+                type: 'object', additionalProperties: false, required: ['feature', 'clear'],
+                properties: { feature: { type: 'string', enum: ['none', ...drawerFeatures] }, clear: { type: 'boolean' } }
+            } } },
+            messages: [{ role: 'user', content: [
+                { type: 'image', source: { media_type: mediaType, data: base64Data } }
+            ] }]
+        }
+    });
+    if (!response.ok) throw new Error('Drawer verification unavailable');
+    const { feature, clear } = readPhotoCheck(await response.json());
+    if (typeof clear !== 'boolean' || (feature !== 'none' && !drawerFeatures.includes(feature))) {
+        throw new Error('Invalid drawer verification');
+    }
+    return clear && feature !== 'none' ? 'drawer' : '';
+}
+
+function drawerConfirmed(record, photo) {
+    const confirmation = record.notes['waterEvidenceConfirmed:' + photo.revision];
+    return confirmation?.room === photo.fieldCaptureShot && confirmation.keys?.includes('drawer');
+}
+
 function photoCheckCurrent(record, photo, item, context) {
     const current = record.photos[photo.id];
     return record.id === recordId && current?.revision === photo.revision &&
@@ -1636,7 +1668,7 @@ function photoCheckCurrent(record, photo, item, context) {
         photoContext(record, { ...current, id: photo.id }, item) === context;
 }
 
-async function checkPhoto(item, photo, context, cachedTrimCandidate) {
+async function checkPhoto(item, photo, context, cachedDetail) {
     const key = 'fieldPhotoReview:' + photo.revision;
     const locateRoom = item.pendingLocation || locatesWaterRoom(item);
     const reviewWater = item.waterRoom || item.room || locateRoom;
@@ -1652,29 +1684,37 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
         const source = await photoReviewImage(store, photo, reviewWater ? 2200 : undefined);
         const initialRecord = store.get();
         if (!window.isAPIKeyConfigured() || !navigator.onLine || !photoCheckCurrent(initialRecord, photo, item, context)) return;
-        // Older reviews could label the trim without ever inspecting its tape.
-        // Reuse the main review and run just the missing image check once.
-        if (cachedTrimCandidate) {
-            const trim = await verifyWaterTrim(source);
+        // Reuse a saved review and run just the missing image check once.
+        if (cachedDetail) {
+            const drawer = cachedDetail === 'drawer';
+            const detail = drawer ? await verifyWaterDrawer(source) : await verifyWaterTrim(source);
             const current = store.get();
             if (!photoCheckCurrent(current, photo, item, context)) return;
             const check = current.notes[key];
-            if (!check || check.waterTrimChecked || check.subjectId !== item.id || check.issue || check.failed) return;
-            check.waterTrimChecked = true;
-            if (trim) {
+            if (!check || check.subjectId !== item.id || check.issue || check.failed) return;
+            if (drawer) {
+                if (check.waterDrawerChecked || drawerConfirmed(current, photo)) return;
+                check.waterDrawerChecked = true;
+            } else {
+                if (check.waterTrimChecked) return;
+                check.waterTrimChecked = true;
+            }
+            if (detail) {
                 const evidence = new Set(check.waterEvidence);
                 evidence.delete('overview');
-                for (const kind of waterTrimKeys) evidence.delete(kind);
-                evidence.add(trim);
+                if (!drawer) {
+                    for (const kind of waterTrimKeys) evidence.delete(kind);
+                    check.waterVerifiedTrim = [detail];
+                }
+                evidence.add(detail);
                 check.waterEvidence = [...evidence];
-                check.waterVerifiedTrim = [trim];
-                check.waterSubject = waterEvidenceLabel(trim);
-                check.waterArea = '';
+                check.waterSubject = waterEvidenceLabel(detail);
+                check.waterArea = drawer ? drawerArea(photo.fieldCaptureCabinet, context) : '';
             }
             store.note(key, check);
-            if (trim && !locateRoom) {
+            if (detail && !locateRoom) {
                 store.labelGuidedPhotos(recordId, [{ id: photo.id, revision: photo.revision,
-                    label: waterRoomPhotoLabel(item, check.waterSubject) }]);
+                    label: waterRoomPhotoLabel(item, check.waterSubject, check.waterArea) }]);
             }
             return;
         }
@@ -1717,20 +1757,34 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
         const trimSubject = waterTrimKeys.includes(waterEvidenceForSubject(subject));
         const trimTags = waterTags.filter(key => waterTrimKeys.includes(key));
         const wide = waterFraming === 'room-context' || view === 'Overview';
-        const canCheckTrim = reviewWater && !issue && !photo.qualityWarning;
+        const canCheckDetail = reviewWater && !issue && !photo.qualityWarning;
         const previous = initialRecord.notes[key];
-        // A late transcript can change the primary subject. A verified tape
-        // belongs to the unchanged image and room, independent of its caption.
-        const knownTrim = canCheckTrim && previous?.subjectId === item.id && !previous.issue &&
-            !previous.failed && savedTrim(previous);
-        const inspectTrim = canCheckTrim && needsTrimCheck(photo, context, subject, waterTags, wide);
+        // Late speech can change the caption, but visual confirmation belongs
+        // to this unchanged photo revision in this room.
+        const reuse = canCheckDetail && previous?.subjectId === item.id && !previous.issue && !previous.failed;
+        const knownTrim = reuse && savedTrim(previous);
+        const inspectTrim = canCheckDetail && needsTrimCheck(photo, context, subject, waterTags, wide);
         let trim = knownTrim || (inspectTrim ? await verifyWaterTrim(source) : '');
         const verifiedWater = new Set(waterTags.filter(key => !waterTrimKeys.includes(key)));
-        // A wide view establishes the presence of a wall, never its texture.
+        // A wide view alone cannot establish a surface texture or drawer construction.
         if (wide) {
             if (verifiedWater.delete('texture')) verifiedWater.add('wall-present');
+            verifiedWater.delete('drawer');
         }
         if (trim) verifiedWater.add(trim);
+        if (reuse && previous.waterEvidence?.includes('drawer')) verifiedWater.add('drawer');
+        let waterDrawerChecked = reuse ? previous.waterDrawerChecked : undefined;
+        const cabinetDetail = !wide && (view === 'Close-up' || waterFraming === 'detail' || view === 'Detail') &&
+            waterArea !== 'Under-sink cabinet' && (['Cabinet', 'Vanity', 'Storage cabinet'].includes(subject) ||
+                (!subject && verifiedWater.has('cabinet-present')));
+        if (canCheckDetail && !trim && !verifiedWater.has('drawer') && !waterDrawerChecked &&
+            !drawerConfirmed(initialRecord, photo) && (cabinetDetail || waterTags.includes('drawer') ||
+                drawerCandidate(photo, context, subject))) {
+            const drawer = await verifyWaterDrawer(source).catch(() => undefined);
+            waterDrawerChecked = drawer !== undefined;
+            if (drawer) verifiedWater.add(drawer);
+        }
+        if (verifiedWater.has('drawer')) verifiedWater.delete('overview');
         // An unsuccessful measurement check may still show that the trim is present.
         for (const key of trimTags) verifiedWater.add(key + '-present');
         const specificWaterSubject = waterSubjects.includes(subject) && subject !== 'Overview';
@@ -1741,7 +1795,7 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
             (surfaceSubject || (!trim && (trimSubject || trimTags.length)) || (!specificWaterSubject &&
                 (overviewIntent || labeledOverview || view === 'Overview' || subject === 'Overview' || verifiedWater.has('overview'))))
             ? await verifyWaterOverview(mediaType, base64Data) : null;
-        if (canCheckTrim && !trim && !inspectTrim && overviewAudit?.subject &&
+        if (canCheckDetail && !trim && !inspectTrim && overviewAudit?.subject &&
             needsTrimCheck(photo, context, overviewAudit.subject, [], overviewAudit.roomContext)) {
             trim = await verifyWaterTrim(source);
             if (trim) verifiedWater.add(trim);
@@ -1750,7 +1804,7 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
         // room view can trigger a follow-up without becoming the subject.
         const detailEvidence = hasDetailEvidence || overviewAudit?.subject ||
             (specificWaterSubject && (waterFraming === 'detail' || !surfaceSubject));
-        const roomContext = !trim && (waterFraming === 'room-context' || overviewAudit?.roomContext ||
+        const roomContext = !trim && !verifiedWater.has('drawer') && (waterFraming === 'room-context' || overviewAudit?.roomContext ||
             ((trimSubject || surfaceSubject || subject === 'Baseboard' || subject === 'Door casing') &&
                 (view === 'Overview' || verifiedWater.has('overview'))) ||
             (overviewIntent && !detailEvidence));
@@ -1812,6 +1866,7 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
             downspoutVisible: !!visible || (priorSameArea && prior.downspoutVisible === true),
             downspoutSizeInches: measured ? downspoutSizeInches : null,
             ...(reviewWater ? { waterEvidence: [...verifiedWater], waterSubject, waterTrimChecked: true, waterVerifiedTrim: trim ? [trim] : [],
+                waterDrawerChecked,
                 casingDetail: !waterSubject && visibleSubject === 'Door casing' && (waterFraming === 'detail' || view === 'Close-up'),
                 waterArea: resolvedArea } : {}),
             documentedDamage: !issue && Array.isArray(documentedDamage)
@@ -1842,8 +1897,14 @@ async function checkPhoto(item, photo, context, cachedTrimCandidate) {
             if (!photoCheckCurrent(record, photo, item, context)) return;
             const prior = record.notes[key];
             const priorSameArea = prior?.subjectId === photo.fieldCaptureShot;
-            if (priorSameArea && !prior.failed && !prior.issue && savedTrim(prior)) return;
             try {
+                if (priorSameArea && !prior.failed && !prior.issue) {
+                    if (savedTrim(prior) || prior.waterEvidence?.includes('drawer')) return;
+                    if (cachedDetail === 'drawer') {
+                        store.note(key, { ...prior, waterDrawerChecked: false });
+                        return;
+                    }
+                }
                 store.note(key, {
                     ...(priorSameArea ? prior : {}),
                     downspoutSizeInches: null, waterVerifiedTrim: [],
@@ -1919,11 +1980,19 @@ function runPhotoChecks() {
             Array.isArray(prior.waterEvidence) && !savedTrim(prior) &&
             !record.notes['waterEvidenceConfirmed:' + revision]?.keys?.some(key => waterTrimKeys.includes(key)) &&
             needsTrimCheck(photo, context, prior.waterSubject, prior.waterEvidence, prior.waterSubject === 'Overview');
-        if (cached && !cachedTrimCandidate && (!prior.failed || !retry)) continue;
+        // Older captions may reflect a spoken or tapped drawer request with
+        // no visual tag. Check those frames only. Retry network failures on
+        // explicit review/reload, never on every subsequent shutter press.
+        const cachedDrawerCandidate = cached && item.waterRoom && !photo.qualityWarning && !prior.failed && !prior.issue &&
+            !prior.waterEvidence?.includes('drawer') && !savedTrim(prior) && !drawerConfirmed(record, photo) &&
+            (prior.waterDrawerChecked === undefined ? drawerCandidate(photo, context, prior.waterSubject)
+                : !prior.waterDrawerChecked && retry);
+        const cachedDetail = cachedDrawerCandidate ? 'drawer' : cachedTrimCandidate ? 'trim' : '';
+        if (cached && !cachedDetail && (!prior.failed || !retry)) continue;
         aiJobs.add(revision);
         // Live recording callbacks share the mutable pending section. Take a
         // snapshot for this request so a late result cannot rename a saved room.
-        void checkPhoto(item.pendingLocation ? { ...item } : item, photo, context, cachedTrimCandidate).finally(() => {
+        void checkPhoto(item.pendingLocation ? { ...item } : item, photo, context, cachedDetail).finally(() => {
             aiJobs.delete(revision);
             runPhotoChecks();
         });

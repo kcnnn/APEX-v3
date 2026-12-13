@@ -20,7 +20,7 @@ const tasks = [
     ['supply-line', 'Supply line', 'Photograph the reported leak source and its connection under the sink.'],
     ['moisture', 'Moisture meter reading', 'Use a moisture meter and photograph the readable display against the material tested.'],
     ['hinge', 'Cabinet hinge', 'Take a close-up of the cabinet hinge and how it mounts.'],
-    ['drawer', 'Drawer construction', 'Take a close-up of the drawer box and slide.'],
+    ['drawer', 'Drawer construction', 'Take a close-up of the drawer box, a joint, or a slide.'],
     ['baseboard', 'Baseboard measurement', 'Photograph the baseboard profile with a readable tape measure.'],
     ['casing', 'Door casing measurement', 'If present, photograph the door casing profile with a readable tape measure.'],
     ['texture', 'Wall texture', 'Take a close-up of the drywall texture or smooth finish.']
@@ -30,8 +30,24 @@ export const waterEvidenceLabel = key => tasks.find(task => task.key === key)?.l
 export const manualWaterChecks = {
     moisture: 'Readable moisture meter display',
     baseboard: 'Baseboard with a readable tape measure',
-    casing: 'Door casing with a readable tape measure'
+    casing: 'Door casing with a readable tape measure',
+    drawer: 'Drawer construction'
 };
+export const drawerFeatures = ['box', 'joint', 'slide'];
+
+// A drawer caption can come from the shutter prompt or narration. It is a
+// reason to check the image, never evidence in its own right.
+export function drawerCandidate(photo, context, subject) {
+    if (photo.qualityWarning) return false;
+    return photo.fieldCaptureTask === 'water-drawer' || subject === 'Drawer construction' ||
+        waterNarrationSubject(context) === 'Drawer construction' ||
+        [photo.guidedLabel, photo.label].some(label => /\bdrawers?\b/i.test(label));
+}
+
+export function drawerArea(cabinet, context) {
+    return cabinet === 'Separate cabinet' || waterNarrationArea(context) === 'Separate cabinet' ? 'Separate cabinet' : '';
+}
+
 export const waterTrimKeys = ['baseboard', 'casing'];
 const trimWords = /\b(?:casings?|door[ -]?(?:trim|mou?lding)|trim (?:on|around) (?:the )?door|base[ -]?boards?|tape measure|measuring tape)\b/i;
 
@@ -113,7 +129,7 @@ overview: a wide room view showing the layout of the room and the relationship b
 supply-line: the plumbing supply line or connection is clearly visible. Do not infer that it leaked.
 moisture: a moisture meter display with a legible reading. A tight crop of the meter is acceptable. Do not require that the probe contact is visible in the same frame.
 hinge: a close-up of the cabinet hinge and its mounting.
-drawer: a close-up showing drawer construction or hardware such as the box, joints, or slide.
+drawer: a clear detail of any ONE of the drawer box (including its open interior, side or underside), corner joint, or slide/runner. The entire drawer and cabinet need not be visible together. Return both subject "Drawer construction" and waterEvidence tag "drawer" for such a detail. A closed front, pull, cabinet shelf, door hinge or room overview alone does not qualify.
 baseboard: readable tape markings aligned with identifiable baseboard trim. A close-up can show just the trim and scale.
 casing: readable tape markings across door trim. A close-up can show just the vertical casing face, the edge where it meets textured drywall or the jamb, and a horizontal tape. The numbers may be upside down. Do not classify that as a Wall photo merely because the door is outside the frame.
 tape-present: an extended measuring tape is visible, even if the trim type, scale or alignment is uncertain. This alone never verifies a measurement.
@@ -190,11 +206,13 @@ export function waterPhotoIntent({ task, context, subject, area, verified, useVi
         (spoken === 'Vanity' && ['Cabinet', 'Storage cabinet'].includes(subject)))) {
         subject = waterVisibleSubject(spoken, verified);
     }
-    if (hardware.includes(subject)) {
+    if (subject === 'Drawer construction') {
+        area = drawerArea(cabinet, context);
+    } else if (subject === 'Cabinet hinge') {
         // A tight drawer crop cannot establish that there is a different
         // cabinet, or that the drawer is inside the plumbing compartment.
         const separate = namedArea === 'Separate cabinet' || cabinet === 'Separate cabinet' ||
-            (!requested && !spoken && !cabinet && subject === 'Cabinet hinge' && area === 'Separate cabinet');
+            (!requested && !spoken && !cabinet && area === 'Separate cabinet');
         area = separate ? 'Separate cabinet' : '';
     } else if (!different && namedArea && subject !== 'Overview') {
         area = namedArea;
@@ -216,10 +234,12 @@ export function waterFollowups(room, photos, context, reportedCause, record, sig
     if (!photos.length && !context && !reportedCause) return [];
     const verified = new Set();
     let casingPhoto = false;
+    let drawerPhoto = false;
     for (const photo of photos) {
         const check = record.notes['fieldPhotoReview:' + photo.revision];
         if (!photo.qualityWarning && check?.subjectId === room.id && !check.issue && !check.failed) {
             if (check.waterTrimChecked && (check.waterSubject === 'Door casing' || check.casingDetail)) casingPhoto = true;
+            if (check.waterDrawerChecked && drawerCandidate(photo, check.context, check.waterSubject)) drawerPhoto = true;
             (check.waterEvidence || []).forEach(key => {
                 if (key === 'overview' && photo.guidedLabelEdited) return;
                 const uncheckedTrim = waterTrimKeys.includes(key) && !check.waterVerifiedTrim?.includes(key);
@@ -263,6 +283,8 @@ export function waterFollowups(room, photos, context, reportedCause, record, sig
             ...task, item: room, kind: 'water-' + task.key,
             text: task.key === 'casing' && casingPhoto
                 ? 'Couldn’t verify tape marks across the door casing profile. Tap to retake.'
-                : task.text
+                : task.key === 'drawer' && drawerPhoto
+                    ? 'Couldn’t verify drawer construction. Show the drawer box, joint, or slide, or confirm the photo in Review.'
+                    : task.text
         }));
 }

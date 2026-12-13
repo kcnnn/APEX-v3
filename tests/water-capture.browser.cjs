@@ -29,6 +29,7 @@ const { chromium } = require('playwright');
         let sinkAudit = false;
         let tape = '';
         let trimDetails = 0;
+        let drawerChecks = 0;
         let checkRoomFraming = false;
         await page.route('https://api.openai.com/v1/responses', route => {
             const request = route.request().postDataJSON();
@@ -40,6 +41,13 @@ const { chromium } = require('playwright');
                 assert.equal(request.input[0].content[0].type, 'input_image');
                 return route.fulfill({ json: { output_text: JSON.stringify({
                     subject: sinkAudit ? 'Sink' : '', roomContext: checkRoomFraming
+                }) } });
+            }
+            if (request.text?.format?.name === 'water_drawer_check') {
+                assert.deepEqual(request.input[0].content.map(block => block.type), ['input_image']);
+                drawerChecks++;
+                return route.fulfill({ json: { output_text: JSON.stringify({
+                    feature: drawerChecks === 1 ? 'box' : 'joint', clear: drawerChecks !== 1
                 }) } });
             }
             if (request.text?.format?.name === 'water_trim_check') {
@@ -156,6 +164,18 @@ const { chromium } = require('playwright');
         };
         // The checklist continues to update in the background without opening
         // a panel underneath the live viewfinder.
+        const drawer = followups.locator('button').filter({ hasText: /drawer box/i });
+        await takeRegularPhoto({ subject: 'Drawer construction', view: 'Close-up', waterEvidence: [], issue: 'Photo appears blurry' });
+        assert.equal(drawerChecks, 0);
+        await drawer.waitFor({ state: 'attached' });
+        await takeRegularPhoto({ subject: 'Drawer construction', view: 'Close-up', waterEvidence: [] });
+        assert.equal(drawerChecks, 1);
+        assert.match(await drawer.textContent(), /confirm the photo in Review/);
+        await takeRegularPhoto({ subject: 'Cabinet', waterFraming: 'detail', waterEvidence: ['cabinet-present'] });
+        assert.equal(drawerChecks, 2);
+        await drawer.waitFor({ state: 'detached' });
+        assert.equal(await page.evaluate(() => Object.values(InspectionStore.get().photos).at(-1).guidedLabel),
+            'Bathroom · Hall · Vanity · Drawer construction');
         const baseboard = followups.locator('button').filter({ hasText: /baseboard profile/ });
         checkRoomFraming = true;
         await takeRegularPhoto({ subject: 'Floor', waterEvidence: ['baseboard-present'] });
@@ -184,7 +204,7 @@ const { chromium } = require('playwright');
         await thumbnails.getByRole('button', { name: 'Bathroom · Hall · Vanity · Under sink · Moisture meter', exact: true }).last().waitFor();
         await thumbnails.getByRole('button', { name: 'Bathroom · Hall · Storage cabinet · Hinge', exact: true }).waitFor();
         await thumbnails.getByRole('button', { name: 'Bathroom · Hall · Floor carpeting', exact: true }).waitFor();
-        await page.locator('#exceptions').getByText('Photo appears blurry').waitFor();
+        assert.equal(await page.locator('#exceptions').getByText('Photo appears blurry').count(), 2);
         const casing = review.getByRole('button', { name: /Bathroom · Hall · .*door casing profile/ });
         await casing.click();
         await shutter.click();
@@ -221,7 +241,7 @@ const { chromium } = require('playwright');
         await page.getByRole('button', { name: 'Review', exact: true }).click();
         await review.getByRole('button', { name: /door casing profile/ }).waitFor();
         await page.locator('#reviewThumbnails').getByRole('button', { name: 'Bathroom · Hall · Door casing measurement' }).click();
-        await page.getByLabel('Confirm what is readable in this photo').selectOption('casing');
+        await page.getByLabel('Confirm what this photo shows').selectOption('casing');
         await page.getByRole('button', { name: 'Confirm evidence' }).click();
         await page.getByRole('button', { name: 'Close', exact: true }).click();
         assert.equal(await review.getByRole('button', { name: /door casing profile/ }).count(), 0);

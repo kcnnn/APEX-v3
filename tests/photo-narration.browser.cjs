@@ -25,6 +25,7 @@ const { chromium } = require('playwright');
             };
         });
         const requests = [];
+        let verifiedDrawer = false;
         await page.route('https://api.openai.com/**', route => {
             if (!route.request().url().endsWith('/responses')) return route.fulfill({ json: { text: '' } });
             const reply = result => route.fulfill({ json: { output_text: JSON.stringify(result) } });
@@ -32,6 +33,14 @@ const { chromium } = require('playwright');
             const name = request.text?.format?.name;
             if (name === 'inspection_section_check') return reply({ signals: [] });
             if (name === 'water_overview_check') return reply({ subject: '', roomContext: false });
+            if (name === 'water_drawer_check') {
+                assert.deepEqual(request.input[0].content.map(part => part.type), ['input_image']);
+                // The narrated shot's second look is unavailable. The prompted
+                // shot then shows the open box despite a generic first review.
+                if (!requests.some(input => input.capturePurpose === 'water-drawer')) return route.fulfill({ status: 503 });
+                verifiedDrawer = true;
+                return reply({ feature: 'box', clear: true });
+            }
             if (name !== 'inspection_photo_check') return route.fulfill({ status: 503 });
             const input = JSON.parse(request.input[0].content[1].text);
             requests.push(input);
@@ -41,10 +50,10 @@ const { chromium } = require('playwright');
             const drawer = prompted || /here's the drawer/i.test(input.inspectorNotes);
             return reply({
                 issue: '', documentedDamage: [], downspoutVisible: false, downspoutSizeInches: null,
-                subject: drawer ? 'Drawer construction' : '', view: drawer ? 'Close-up' : '',
+                subject: prompted ? 'Cabinet' : drawer ? 'Drawer construction' : '', view: drawer ? 'Close-up' : '',
                 waterFraming: drawer ? 'detail' : '',
                 waterArea: prompted ? 'Separate cabinet' : drawer ? 'Under-sink cabinet' : '',
-                waterEvidence: prompted ? ['drawer'] : []
+                waterEvidence: []
             });
         });
 
@@ -107,6 +116,7 @@ const { chromium } = require('playwright');
             return photo && record.notes['fieldPhotoReview:' + photo.revision]?.waterEvidence?.includes('drawer');
         });
         assert.equal(requests.find(input => input.capturePurpose === 'water-drawer')?.provisionalLabel, drawerCaption);
+        assert.ok(verifiedDrawer);
         await page.locator('#reviewButton').tap();
         const thumbnails = page.locator('#reviewThumbnails .review-thumbnail');
         assert.deepEqual(await thumbnails.locator('span').allTextContents(), [...expected, drawerCaption]);
