@@ -45,9 +45,10 @@ const { chromium } = require('playwright');
             await shutter.click();
             await page.locator('#progressText').getByText(count + (count === 1 ? ' photo captured' : ' photos captured'), { exact: true }).waitFor();
         };
-        const narrate = async text => {
-            await page.getByText('Listening…', { exact: true }).waitFor();
+        const narrate = async (text, currentStatus = 'Listening…') => {
+            await page.getByText(currentStatus, { exact: true }).waitFor();
             await page.evaluate(text => window.narrate(text), text);
+            assert.equal(await page.locator('#voiceStatus').innerText(), 'Live dictation');
         };
 
         await open.waitFor();
@@ -66,7 +67,7 @@ const { chromium } = require('playwright');
         assert.match(await liveNote.inputValue(), /This is the overview.*\nHere is the$/);
         const liveBounds = await liveNote.boundingBox();
         assert.ok(liveBounds && liveBounds.y >= 0 && liveBounds.y + liveBounds.height <= 720);
-        await narrate('Here is the sink.');
+        await narrate('Here is the sink.', 'Live dictation');
         await takePhoto(2);
         await page.getByRole('button', { name: 'Close camera' }).click();
         await open.click();
@@ -153,7 +154,7 @@ const { chromium } = require('playwright');
         await takePhoto(6);
         await takePhoto(7);
         await takePhoto(8);
-        await narrate('This is the wall.');
+        await narrate('This is the wall.', 'Live dictation');
         await page.getByRole('button', { name: 'Stop voice note' }).click();
         await page.locator('#cameraTarget').getByText('Bedroom · Daughter', { exact: true }).waitFor();
         const daughterRoom = await picker.inputValue();

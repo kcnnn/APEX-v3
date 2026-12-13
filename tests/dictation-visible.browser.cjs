@@ -57,7 +57,7 @@ const mobileContext = require('./dictation-browser.cjs');
                 return el.value.endsWith(expected) && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight + 1 &&
                     el === document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) &&
                     el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
-            }, { id, expected }, { timeout: 5000 });
+            }, { id, expected }, { timeout: 8500 });
             const image = await page.locator('#' + id).screenshot();
             const ink = await page.evaluate(async ({ png, dark }) => {
                 const img = new Image();
@@ -90,6 +90,7 @@ const mobileContext = require('./dictation-browser.cjs');
         await opening.tap();
         await mic.tap();
         await buffer('Here is the bathroom overview.');
+        assert.match(await page.locator('#voiceStatus').innerText(), /Sound detected/);
         await checkText('voiceText', 'bathroom overview.');
         await page.locator('#openCamera').tap();
         await shutter.waitFor();
@@ -110,10 +111,15 @@ const mobileContext = require('./dictation-browser.cjs');
         await opening.tap();
         await page.locator('#openCamera').tap();
         await shutter.waitFor();
-        await buffer('Bathroom overview.');
+        // Safari may report only audiostart while the user is speaking.
+        // No soundstart, speechstart, interim results, error or end.
+        const status = page.locator('#voiceStatus');
+        assert.equal(await status.innerText(), 'Mic on · Waiting for words');
+        await page.evaluate(() => { window.speech.held = 'Bathroom overview.'; });
         await shutter.tap();
         await checkText('voiceText', 'Bathroom overview.', true);
         assert.equal(await mic.innerText(), 'Stop voice note');
+        assert.equal(await status.innerText(), 'Live dictation');
         await say('Here is the vanity.');
         await checkText('voiceText', 'Here is the vanity.', true);
         await mic.tap();

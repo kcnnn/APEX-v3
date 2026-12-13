@@ -69,6 +69,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
     let lastInput, lastSignal;
     let reconnected = false;
     let missingSignal = false;
+    let needsGesture = false;
     // Treat the very first frames like speech after a quiet pause. Starting
     // at the maximum threshold makes a soft first word calibrate itself out.
     let noiseFloor = 0;
@@ -114,6 +115,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
         clearInterval(watchdog);
         window.removeEventListener('online', transcribe);
         document.removeEventListener('click', resume);
+        document.removeEventListener('touchend', resume);
         track?.removeEventListener('unmute', resume);
         request?.abort();
         queued.length = 0;
@@ -146,7 +148,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
             const timer = setTimeout(() => controller.abort(), 4800);
             let response;
             try {
-                if (!passages.length) onStatus('Transcribing…', 'Listening for words…');
+                if (!passages.length) onStatus('Recording · Transcribing…', 'Waiting for words…');
                 const form = transcriptionForm(clip.file, 'live-voice.wav');
                 response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
                     method: 'POST', body: form,
@@ -166,8 +168,10 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                 if (text) {
                     passages.push(text);
                     onText(passages.join(' '));
+                    onStatus('Live dictation', 'Listening for speech…');
+                } else {
+                    onStatus('Recording · No words recognized', 'Keep speaking…');
                 }
-                onStatus(passages.length ? 'Live dictation' : 'Recording · No words recognized yet', 'Listening for speech…');
             } catch {
                 if (stopped) return;
                 // A short phrase may be the only one in a take. Give it one
@@ -192,6 +196,10 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
     function receive(samples) {
         if (stopped || !samples.length) return;
         lastInput = performance.now();
+        if (needsGesture) {
+            needsGesture = false;
+            if (!blocked && !request) onStatus('Recording · Waiting for speech', 'Listening for speech…');
+        }
         // A frame can already be queued when the track is muted. Keep
         // the time offset without treating those samples as new speech.
         if (track.muted) samples = new Float32Array(samples.length);
@@ -210,19 +218,28 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
             lastSignal = lastInput;
             if (missingSignal && !blocked && !request) {
                 missingSignal = false;
-                onStatus(passages.length ? 'Live dictation' : 'Listening…', 'Describe what you see…');
+                onStatus('Recording · Waiting for speech', 'Listening for speech…');
             }
         }
         // In a quiet room, speech may be well below the usual 0.002 RMS.
         // Listen for a sustained rise above the room's background level.
         const threshold = Math.max(0.00035, Math.min(0.002, noiseFloor * 2));
-        // Follow a steady hum slowly, but adjust to a quieter room immediately.
-        noiseFloor = Math.min(level, noiseFloor * 0.95 + level * 0.05);
         if (level >= threshold) {
+            const firstSound = voiced < rate * 0.12;
             voiced += samples.length;
             quiet = 0;
-            if (voiced >= rate * 0.12) audibleInput = true;
+            if (firstSound && voiced >= rate * 0.12) {
+                audibleInput = true;
+                // Sound is evidence of input, not a successful transcription.
+                if (!passages.length && !blocked && !request && !retryTimer && !flushed &&
+                    navigator.onLine && window.isAPIKeyConfigured()) {
+                    onStatus('Recording · Sound detected', 'Preparing live text…');
+                }
+            }
         } else {
+            // Learn the room level from quiet frames only. Otherwise a
+            // sustained soft voice can silence its own preview mid-sentence.
+            noiseFloor = Math.min(level, noiseFloor * 0.95 + level * 0.05);
             quiet += samples.length;
             if (quiet >= rate * 0.2 && voiced < rate * 0.12) voiced = 0;
         }
@@ -275,6 +292,7 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                 track = microphone.getAudioTracks()[0];
                 track.addEventListener('unmute', resume);
                 document.addEventListener('click', resume);
+                document.addEventListener('touchend', resume, { passive: true });
                 window.addEventListener('online', transcribe);
                 resume();
                 source = audio.createMediaStreamSource(microphone);
@@ -283,6 +301,14 @@ export function startVoicePreview(onText, onStatus = () => {}, onLevel = () => {
                     if (stopped || flushed) return;
                     const now = performance.now();
                     resume();
+                    // A delayed handoff from native speech can start outside
+                    // the tap that opened the camera. The existing click
+                    // handler can unlock Web Audio without replacing the mic.
+                    if (audio.state === 'suspended' && !track.muted && !blocked && now - lastInput > 1400) {
+                        if (!needsGesture) onStatus('Recording · Tap to resume live text', 'Tap the screen to resume live text.');
+                        needsGesture = true;
+                        return;
+                    }
                     // WebKit sometimes delivers a steady stream of zeroes.
                     // Repair only the preview graph, once per take. The same
                     // mic, recorder, shutter clock and accepted words stay live.

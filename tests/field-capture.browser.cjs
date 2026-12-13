@@ -46,7 +46,7 @@ const { chromium } = require('playwright');
         assert.equal(await page.getByRole('combobox').count(), 0);
         const dictate = async name => {
             await page.getByRole('button', { name: 'Start ' + name, exact: true }).tap();
-            await page.getByText('Listening…', { exact: true }).waitFor();
+            await page.getByText('Mic on · Waiting for words', { exact: true }).waitFor();
             await page.getByRole('button', { name: 'Stop ' + name, exact: true }).tap();
         };
         await dictate('dictation');

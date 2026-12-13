@@ -3,7 +3,7 @@ const { chromium, webkit } = require('playwright');
 // Use the same simulated speech with each engine's real mobile layout.
 // Chromium supplies its own camera. WebKit needs a video source in CI.
 module.exports = async function mobileContext() {
-    const mobile = { viewport: { width: 390, height: 710 }, isMobile: true, hasTouch: true };
+    const mobile = { viewport: { width: 390, height: 710 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' };
     if (!process.env.APEX_WEBKIT) {
         return chromium.launchPersistentContext('', {
             ...mobile,

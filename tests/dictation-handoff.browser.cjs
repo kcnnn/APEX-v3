@@ -89,7 +89,7 @@ const { chromium } = require('playwright');
                 [i + 2, 0, 'en-US'], 'Use the working opening recognizer without a second microphone owner');
             const interim = text.slice(0, -1);
             await say(interim, false);
-            assert.equal(await page.locator('#voiceStatus').innerText(), 'Listening…');
+            assert.equal(await page.locator('#voiceStatus').innerText(), 'Live dictation');
             assert.ok(await field.isVisible());
             assert.equal(await field.inputValue(), [...notes.slice(0, i), interim].join('\n'));
             await shutter.tap();
@@ -177,7 +177,7 @@ const { chromium } = require('playwright');
         // An active mic can be quiet while the inspector frames a shot.
         await page.locator('#voice:enabled:not([data-recording])').tap();
         await page.evaluate(() => window.speech.onaudiostart());
-        assert.equal(await page.locator('#voiceStatus').innerText(), 'Listening…');
+        assert.equal(await page.locator('#voiceStatus').innerText(), 'Mic on · Waiting for words');
         await page.waitForTimeout(4500);
         assert.equal(await page.evaluate(() => window.speechStarts), 3, 'Quiet is not a stalled mic');
         await page.locator('#closeCamera').tap();

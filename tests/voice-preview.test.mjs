@@ -5,14 +5,17 @@ import { startVoicePreview } from '../inspection-voice-preview.js';
 
 // Feed the same 100 ms buffers as the audio worklet through WebKit's
 // ScriptProcessor fallback. The only clock driving phrase cuts is the PCM.
-async function microphone(t, respond = () => 200) {
+async function microphone(t, respond = () => 200, suspended = false) {
     const rate = 16000;
     const track = new EventTarget();
     const processor = { connect() {}, disconnect() {} };
-    const calls = [], captions = [];
+    const calls = [], captions = [], statuses = [];
     const window = Object.assign(new EventTarget(), {
         AudioContext: class {
-            state = 'running';
+            state = suspended ? 'suspended' : 'running';
+            async resume() {
+                if (!suspended) this.state = 'running';
+            }
             sampleRate = rate;
             createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
             createScriptProcessor() { return processor; }
@@ -25,8 +28,9 @@ async function microphone(t, respond = () => 200) {
     async function fetch(url, { body, signal }) {
         const file = body.get('file');
         calls.push({ file, signal });
-        const status = await respond(calls.length);
-        const text = 'phrase' + calls.length;
+        const response = await respond(calls.length);
+        const status = typeof response === 'number' ? response : 200;
+        const text = typeof response === 'number' ? 'phrase' + calls.length : response;
         return { ok: status === 200, status, json: async () => ({ text }) };
     }
     const globals = { window, fetch, document: new EventTarget(), navigator: { onLine: true } };
@@ -37,7 +41,7 @@ async function microphone(t, respond = () => 200) {
         Object.defineProperty(globalThis, key, { value, configurable: true });
         t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : delete globalThis[key]);
     }
-    preview = startVoicePreview(text => captions.push(text));
+    preview = startVoicePreview(text => captions.push(text), status => statuses.push(status));
     await preview.attach({ getAudioTracks: () => [track] });
     async function frames(count, amplitude = 0) {
         const samples = Float32Array.from({ length: rate / 10 }, (_, i) => amplitude * Math.sin(i * Math.PI / 25));
@@ -47,8 +51,23 @@ async function microphone(t, respond = () => 200) {
         });
         await settle();
     }
-    return { frames, calls, captions, track, stop: preview.stop };
+    return { frames, calls, captions, statuses, track, stop: preview.stop, unlock() { suspended = false; } };
 }
+
+test('a suspended live preview explains how to resume and recovers on the same mic', async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const { frames, statuses, unlock, captions } = await microphone(t, undefined, true);
+    now = 2000;
+    t.mock.timers.tick(1500);
+    assert.match(statuses.at(-1), /tap to resume live text/i);
+    unlock();
+    document.dispatchEvent(new Event('touchend'));
+    await frames(9, 0.1);
+    assert.equal(statuses.at(-1), 'Live dictation');
+    assert.deepEqual(captions, ['phrase1']);
+});
 
 test('a soft first phrase needs no calibration silence and short phrases survive pauses', async t => {
     const { frames, calls, captions, track } = await microphone(t);
@@ -121,4 +140,61 @@ test('a failed retry does not loop, and a stopped request cannot change the next
     resolve(200);
     await settle();
     assert.deepEqual(captions, []);
+});
+
+test('recording reports real input before live text and distinguishes an empty response', async t => {
+    let release;
+    const response = new Promise(resolve => { release = resolve; });
+    const { frames, statuses, captions } = await microphone(t, n => n === 1 ? response : 'Bathroom overview.');
+    await frames(6);
+    await frames(1, 0.2); // A click is not sustained sound.
+    await frames(4);
+    assert.deepEqual(statuses, []);
+    await frames(3, 0.001);
+    assert.equal(statuses.at(-1), 'Recording · Sound detected');
+    await frames(3);
+    assert.equal(statuses.at(-1), 'Recording · Transcribing…');
+    assert.deepEqual(captions, []);
+    release('');
+    await settle();
+    assert.match(statuses.at(-1), /no words/i);
+    assert.deepEqual(captions, []);
+    await frames(12, 0.001);
+    assert.deepEqual(captions, ['Bathroom overview.']);
+    assert.equal(statuses.at(-1), 'Live dictation');
+});
+
+test('a continuous quiet voice does not become its own noise floor', async t => {
+    const { frames, captions } = await microphone(t);
+    await frames(9, 0.001);
+    await frames(15, 0.001);
+    await frames(15, 0.001);
+    assert.equal(captions.at(-1), 'phrase1 phrase2 phrase3');
+});
+
+test('more input cannot hide a blocked transcription service', async t => {
+    const { frames, calls, statuses, captions } = await microphone(t, () => 401);
+    await frames(10, 0.02);
+    await frames(5);
+    await frames(20, 0.02);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(captions, []);
+    assert.match(statuses.at(-1), /key/i);
+});
+
+test('losing and recovering the live mic signal does not imply that words were heard', async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const { frames, statuses, calls, captions } = await microphone(t);
+    now = 7000;
+    await frames(1);
+    t.mock.timers.tick(750);
+    assert.equal(statuses.at(-1), 'No live mic signal');
+    await frames(2, 0.00001);
+    assert.equal(statuses.at(-1), 'Recording · Waiting for speech');
+    assert.equal(calls.length, 0);
+    assert.deepEqual(captions, []);
+    await frames(2, 0.03);
+    assert.equal(statuses.at(-1), 'Recording · Sound detected');
 });

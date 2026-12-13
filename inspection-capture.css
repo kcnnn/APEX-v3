@@ -372,6 +372,10 @@ main:has(#captureDock[data-live]) > :is(.app-bar, #appUpdate) { display: none; }
     box-shadow: 0 0 0 var(--mic-level, 0px) rgb(255 96 105 / 35%);
     transition: box-shadow .1s linear;
 }
+/* Native speech exposes sound events and words, but no recording level. */
+[data-live]:has(#voice[data-recording]) #voiceStatus[data-input="waiting"]::before { background: #ffd263; }
+[data-live]:has(#voice[data-recording]) #voiceStatus[data-input="sound"]::before { --mic-level: 4px; }
+[data-live]:has(#voice[data-recording]) #voiceStatus[data-input="words"]::before { background: #63e69c; }
 .note-entry { margin: .25rem 0; }
 #typeVoiceNote { padding-inline: .35rem; font-size: .94rem; }
 details { margin-top: .6rem; }

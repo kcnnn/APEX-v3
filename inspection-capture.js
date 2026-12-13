@@ -1,4 +1,4 @@
-import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=8';
+import { startVoicePreview, transcriptionForm } from './inspection-voice-preview.js?v=9';
 import { recordingSegments, matchNarration } from './inspection-narration.js?v=3';
 import { enableSwipeDelete } from './inspection-review-swipe.js';
 import { waterRooms as builtInWaterRooms, spokenWaterRoomNames, waterSubjects, waterFixtureSubjects, waterTrimKeys, needsTrimCheck, verifiedTrim, waterEvidenceKeys, waterEvidenceLabel, waterEvidenceForSubject, waterPhotoAreas, waterRoomPhotoLabel, waterVisibleSubject, waterVisualPresence, manualWaterChecks, waterPhotoInstructions, waterNarrationSubject, waterNarrationArea, waterNarrationCue, narratedCabinet, waterPhotoIntent, waterFollowups } from './inspection-water-evidence.js?v=18';
@@ -2191,6 +2191,10 @@ function startCameraAudioBackup(camera) {
             if (camera !== cameraDictation || camera.ended) return;
             camera.liveText = text;
             refreshVoiceField();
+            if (!stopRequested) {
+                ui.voiceStatus.dataset.input = 'words';
+                ui.voiceStatus.textContent = 'Live dictation';
+            }
         })
     };
     backup.audio = new Promise(resolve => {
@@ -2234,13 +2238,18 @@ function stopCameraAudioBackup(camera) {
     }
 }
 
-async function recordOfflineVoice(target, batch, { camera = false, microphoneRequest, restart = false } = {}) {
+async function recordOfflineVoice(target, batch, { camera = false, microphoneRequest, restart = false, previousShots } = {}) {
     if (recording) return;
-    const job = { target, stopped: false, cameraShots: camera ? [] : undefined };
+    const job = { target, stopped: false, cameraShots: camera ? previousShots || [] : undefined };
     job.preview = startVoicePreview(text => {
         if (recording !== job || job.stopped) return;
         job.previewText = text;
         refreshVoiceField();
+        if (previousShots && !session.cameraRecorder) {
+            // Remember a verified camera preview separately from the opening.
+            session.cameraRecorder = true;
+            try { persist(); } catch { /* Live words still belong in the editor. */ }
+        }
     }, (message, hint) => {
         if (recording !== job || job.stopped) return;
         if (ui.voiceStatus.textContent !== message) ui.voiceStatus.textContent = message;
@@ -2277,6 +2286,9 @@ async function recordOfflineVoice(target, batch, { camera = false, microphoneReq
                 recoverVoiceText(target, job.previewText, job.cameraShots, batch, error.message);
             }
         });
+        // Shift early taps onto the recorder clock, keeping their order and
+        // spacing even if permission or the microphone handoff took time.
+        for (const shot of job.cameraShots || []) shot.at -= job.startedAt;
         if (!camera) job.timeout = setTimeout(() => { if (!job.stopped) stopRecorder(job); }, 60000);
         if (camera || job.preview) {
             showLiveField();
@@ -2286,7 +2298,8 @@ async function recordOfflineVoice(target, batch, { camera = false, microphoneReq
                     : !window.isAPIKeyConfigured() ? 'Set up OpenAI to transcribe recordings.'
                         : 'Audio will be transcribed after you stop.';
         }
-        ui.voiceStatus.textContent = restart ? 'Mic restarted. Check the last words.'
+        ui.voiceStatus.textContent = previousShots ? 'Mic restarted. Repeat any missing words.'
+            : restart ? 'Mic restarted. Check the last words.'
             : !job.preview && navigator.onLine && window.isAPIKeyConfigured()
                 ? 'Recording · Live text unavailable' : 'Recording on this device…';
     } catch (error) {
@@ -2393,13 +2406,13 @@ function cameraNoteRoom(target) {
     return target === automatic && session.waterRoom ? subjectFor(session.waterRoom) : target;
 }
 
-// A successful spoken opening is a better signal than the presence of an
-// API key. Keep that speech path for the camera, including after a reload.
+// A working opening is a useful starting point, but WebKit can behave
+// differently while streaming video. Prefer a proven camera recovery.
 const isAppleDevice = () => navigator.vendor === 'Apple Computer, Inc.' || /iPhone|iPad|iPod/.test(navigator.userAgent);
 function cameraUsesRecorder() {
     return offlineRecordingAvailable() && (!navigator.onLine || !SpeechRecognition ||
         preferCameraRecorder || preferLocalRecording ||
-        ((session.openingRecorder || (isAppleDevice() && !openingSpeechWorked)) && window.isAPIKeyConfigured()));
+        ((session.cameraRecorder || session.openingRecorder || (isAppleDevice() && !openingSpeechWorked)) && window.isAPIKeyConfigured()));
 }
 
 function startCameraDictation(target, { restart = false, microphoneRequest } = {}) {
@@ -2692,6 +2705,7 @@ function setVoiceState(button, state) {
     button.toggleAttribute('data-finishing', state === 'finishing');
     button.disabled = state === 'finishing';
     if (button !== ui.voice) return;
+    delete ui.voiceStatus.dataset.input;
     if (state !== 'active') ui.voiceStatus.style.removeProperty('--mic-level');
     renderCamera();
     updateSectionQuestion();
@@ -2751,20 +2765,29 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
     let inputStarted = false;
     let awaitingWords = false;
     let flushingPhrase = false;
-    // Safari can omit start, result or end. Only time an expected event,
-    // never a pause while the inspector is framing photos.
+    const hasWords = () => !!(draft || camera?.transcript || camera?.liveText);
+    function showSpeechState(state, message) {
+        if (recognition !== speech || stopRequested || endingStalledSpeech || errorCode) return;
+        if (fieldDictation) status.dataset.input = state;
+        if (status.textContent !== message) status.textContent = message;
+    }
+    // Safari can open the microphone without ever sending sound, speech
+    // or result events. Check for the first words independently of startup.
     function expectSpeechEvent(delay, timeoutCode = 'timeout') {
         if (recognition !== speech || stopRequested || endingStalledSpeech) return;
-        if (camera?.backup && !flushingPhrase && timeoutCode !== 'phrase') return;
+        const requestWords = timeoutCode === 'phrase' || timeoutCode === 'first-words';
+        if (camera?.backup && !flushingPhrase && !requestWords) return;
         clearTimeout(speechTimer);
         if (camera && timeoutCode === 'timeout' && !offlineRecordingAvailable() && !flushingPhrase) return;
         speechTimer = setTimeout(() => {
             if (recognition !== speech || stopRequested) return;
-            if (timeoutCode === 'phrase') {
+            if (requestWords) {
                 if (camera?.backup && camera.liveText && camera.liveText !== startingText) return;
                 // Some recognizers ignore interimResults and only send text
                 // on stop(). Request those words before considering abort.
+                awaitingWords = true;
                 flushingPhrase = true;
+                showSpeechState('waiting', 'Checking for words…');
                 expectSpeechEvent(1500);
                 try { speech.stop(); } catch { /* The release timer still applies. */ }
                 return;
@@ -2794,16 +2817,25 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
             } else status.textContent = 'Listening…';
         }
     };
-    function confirmInput() {
+    speech.onaudiostart = () => {
         if (recognition !== speech || stopRequested || endingStalledSpeech || errorCode || inputStarted) return;
         inputStarted = true;
         clearTimeout(speechTimer);
-        status.textContent = 'Listening…';
-    }
-    speech.onaudiostart = confirmInput;
+        // Audio start is not evidence of speech. Allow a quiet framing
+        // pause. Once text is streaming, silence must not restart the mic.
+        if (hasWords()) showSpeechState('words', 'Live dictation');
+        else showSpeechState('waiting', 'Mic on · Waiting for words');
+        if (camera?.backup?.preview) return;
+        if (continuation.retriedWords) {
+            showSpeechState('waiting', 'No words yet. Try speaking again.');
+        } else if (!hasWords() || continuation.buffered) {
+            expectSpeechEvent(5000, 'first-words');
+        }
+    };
     speech.onsoundstart = speech.onspeechstart = () => {
-        confirmInput();
-        if (errorCode || awaitingWords || flushingPhrase) return;
+        if (recognition !== speech || stopRequested || endingStalledSpeech || errorCode || awaitingWords || flushingPhrase) return;
+        inputStarted = true;
+        showSpeechState('sound', 'Sound detected · Transcribing…');
         awaitingWords = true;
         expectSpeechEvent(2200, 'phrase');
     };
@@ -2843,7 +2875,8 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
         if (finalText) transcript = [previousWords, finalText].filter(Boolean).join(' ');
         awaitingWords = false;
         draft = partialText;
-        confirmInput();
+        inputStarted = true;
+        showSpeechState('words', 'Live dictation');
         if (!flushingPhrase && !endingStalledSpeech && !errorCode) clearTimeout(speechTimer);
         if (fieldDictation) {
             if (camera) {
@@ -2882,6 +2915,7 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
         clearTimeout(speechStopTimer);
         recognition = undefined;
         voiceButton = undefined;
+        const noWords = flushingPhrase && awaitingWords && !stopRequested && !permissionBlocked;
         if (camera) {
             // WebKit may retract its last interim result on Stop. With no
             // parallel recorder, keep those words and their original times.
@@ -2890,13 +2924,26 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
             camera.results = [];
             camera.transcript = camera.segments.map(segment => segment.text).join(' ');
             const cameraOpen = !stopRequested && (stream || opening);
+            if (cameraOpen && noWords && !hasWords() && !camera.backup && openingRecorderAvailable()) {
+                // Only after speech has released the microphone. Continue the
+                // same camera take, including any taps while speech was stuck.
+                camera.ended = true;
+                cameraDictation = undefined;
+                void recordOfflineVoice(camera.target, undefined, {
+                    camera: true, previousShots: camera.shots
+                });
+                return;
+            }
             if (errorCode === 'no-input') camera.retriedStartup = true;
             const quietEnd = !errorCode || errorCode === 'no-speech' || errorCode === 'no-input';
             // After repeated empty sessions, keep the microphone recording
             // even if the browser's speech service never supplies a transcript.
             camera.emptyEnds = results.length ? 0 : (camera.emptyEnds || 0) + 1;
-            if (cameraOpen && quietEnd && camera.emptyEnds <= 2) {
-                startVoice(button, status, save, onUnavailable, camera);
+            if (cameraOpen && (quietEnd || noWords) && camera.emptyEnds <= 2) {
+                startVoice(button, status, save, onUnavailable, camera, {
+                    buffered: flushingPhrase && !awaitingWords,
+                    retriedWords: noWords && !hasWords()
+                });
                 return;
             }
             releaseEditor();
@@ -2937,11 +2984,21 @@ function startVoice(button, status, save, onUnavailable, camera, continuation = 
         }
         // An internal phrase boundary is not the inspector pressing Stop.
         // Keep the opening or standalone field and save only the whole take.
-        if (flushingPhrase && !awaitingWords && !stopRequested && !errorCode && draft) {
+        if (flushingPhrase && !stopRequested && !permissionBlocked && draft && (!errorCode || noWords)) {
             startVoice(button, status, save, onUnavailable, undefined, {
-                prefix: fieldDictation ? startingText : openingDraft, words: draft
+                prefix: fieldDictation ? startingText : openingDraft, words: draft, buffered: !awaitingWords
             });
             return;
+        }
+        if (noWords && !draft) {
+            if (!fieldDictation && openingRecorderAvailable()) return void recordOpening(true);
+            if (fieldDictation && openingRecorderAvailable() && !clarifyingLocation && !startingText) {
+                return void recordOfflineVoice(activeItem(), fieldNoteBatch, { camera: !!stream, restart: true });
+            }
+            if (!continuation.retriedWords) {
+                startVoice(button, status, save, onUnavailable, undefined, { retriedWords: true });
+                return;
+            }
         }
         if (!fieldDictation) {
             // A silent first start can be transient. Retry the browser once
@@ -3300,10 +3357,10 @@ ui.shutter.onclick = () => {
         if (!context) throw new Error('Camera frame unavailable.');
         context.drawImage(ui.preview, 0, 0);
         const liveShots = cameraDictation && !cameraDictation.ended && !stopRequested ? cameraDictation.shots : undefined;
-        const recordedShots = recording?.startedAt && !recording.stopped ? recording.cameraShots : undefined;
+        const recordedShots = recording && !recording.stopped ? recording.cameraShots : undefined;
         const shots = liveShots || recordedShots;
         const shot = shots && !retake
-            ? { batch: crypto.randomUUID(), at: at - (recordedShots ? recording.startedAt : 0), target }
+            ? { batch: crypto.randomUUID(), at: at - (recordedShots ? recording.startedAt ?? 0 : 0), target }
             : undefined;
         if (shot) shots.push(shot);
         void savePhoto(null, target, canvas, shot);
