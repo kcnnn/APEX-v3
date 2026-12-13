@@ -54,6 +54,7 @@ let cameraDictation;
 let queuedCameraStart;
 let waterCaptureGroup;
 let cameraVoiceActive = false;
+let openingSpeechWorked = initial.observations['field-capture-opening']?.dictated === true;
 let preferCameraRecorder = false;
 let opening = false;
 let preferDeviceCamera = false;
@@ -64,7 +65,6 @@ let pendingPhotos = 0;
 const maxPendingPhotos = 4;
 let recognition;
 let preferLocalRecording = false;
-let speechError = '';
 let stopRequested = false;
 let voiceButton;
 let speechStopTimer;
@@ -1335,16 +1335,16 @@ async function selectShot(item, original, followup) {
         // The saved photo comes from this stream. Prefer enough detail for a tape scale or meter display.
         const videoConstraints = { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } };
         const dictate = !original;
-        // On WebKit, acquire both tracks together. The recorder owns only the
-        // microphone, so Stop voice note leaves the live preview and shutter alone.
+        // Request video alone when browser dictation owns the mic. In recorder
+        // mode acquire both tracks together, then keep their lifetimes separate.
         // Finishing the previous room can take longer than opening this one.
         // Keep its last words with that room and start the next mic when released.
         const waitForMic = dictate && ui.voice.hasAttribute('data-finishing');
         if (waitForMic) queuedCameraStart = item;
-        const together = dictate && !waitForMic && !recognition && !recording && appleCameraRecorder();
+        const together = dictate && !waitForMic && !recognition && !recording && isAppleDevice() && cameraUsesRecorder();
         const cameraRequest = navigator.mediaDevices.getUserMedia({ audio: together, video: videoConstraints });
         if (together) {
-            startCameraDictation(item, true, cameraRequest.then(feed => new MediaStream(feed.getAudioTracks())));
+            startCameraDictation(item, { microphoneRequest: cameraRequest.then(feed => new MediaStream(feed.getAudioTracks())) });
             stream = await cameraRequest.then(feed => new MediaStream(feed.getVideoTracks()),
                 () => navigator.mediaDevices.getUserMedia({ audio: false, video: videoConstraints }));
         } else {
@@ -2010,7 +2010,7 @@ function finishCameraMicrophone(camera, restart = false) {
     const resume = () => {
         if (recognition || recording || cameraVoiceActive) return;
         setVoiceState(ui.voice, 'idle');
-        if (restart && !reviewShown && (stream || opening)) startCameraDictation(activeItem(), true);
+        if (restart && !reviewShown && (stream || opening)) startCameraDictation(activeItem(), { restart: true });
     };
     setVoiceState(ui.voice, 'finishing');
     stopCameraAudioBackup(camera);
@@ -2218,7 +2218,7 @@ function stopCameraAudioBackup(camera) {
     }
 }
 
-async function recordOfflineVoice(target, batch, camera = false, microphoneRequest) {
+async function recordOfflineVoice(target, batch, { camera = false, microphoneRequest, restart = false } = {}) {
     if (recording) return;
     const job = { target, stopped: false, cameraShots: camera ? [] : undefined };
     job.preview = startVoicePreview(text => {
@@ -2270,8 +2270,9 @@ async function recordOfflineVoice(target, batch, camera = false, microphoneReque
                     : !window.isAPIKeyConfigured() ? 'Set up OpenAI to transcribe recordings.'
                         : 'Audio will be transcribed after you stop.';
         }
-        ui.voiceStatus.textContent = !job.preview && navigator.onLine && window.isAPIKeyConfigured()
-            ? 'Recording · Live text unavailable' : 'Recording on this device…';
+        ui.voiceStatus.textContent = restart ? 'Mic restarted. Check the last words.'
+            : !job.preview && navigator.onLine && window.isAPIKeyConfigured()
+                ? 'Recording · Live text unavailable' : 'Recording on this device…';
     } catch (error) {
         job.preview?.stop();
         job.microphone?.getTracks().forEach(track => track.stop());
@@ -2376,15 +2377,16 @@ function cameraNoteRoom(target) {
     return target === automatic && session.waterRoom ? subjectFor(session.waterRoom) : target;
 }
 
-// Use the same microphone for previews and audio on WebKit. Without a key,
-// leave native dictation available unless it fails or the device is offline.
+// A successful spoken opening is a better signal than the presence of an
+// API key. Keep that speech path for the camera, including after a reload.
 const isAppleDevice = () => navigator.vendor === 'Apple Computer, Inc.' || /iPhone|iPad|iPod/.test(navigator.userAgent);
-function appleCameraRecorder() {
-    return isAppleDevice() && offlineRecordingAvailable() &&
-        (window.isAPIKeyConfigured() || !navigator.onLine || !SpeechRecognition || preferCameraRecorder || preferLocalRecording);
+function cameraUsesRecorder() {
+    return offlineRecordingAvailable() && (!navigator.onLine || !SpeechRecognition ||
+        preferCameraRecorder || preferLocalRecording ||
+        (isAppleDevice() && !openingSpeechWorked && window.isAPIKeyConfigured()));
 }
 
-function startCameraDictation(target, useRecording = false, microphoneRequest) {
+function startCameraDictation(target, { restart = false, microphoneRequest } = {}) {
     if (recognition || recording) {
         if (voiceButton === ui.voice || recording) cameraVoiceActive = true;
         return;
@@ -2393,14 +2395,15 @@ function startCameraDictation(target, useRecording = false, microphoneRequest) {
     target = cameraNoteRoom(lockSection(target));
     editingFieldNoteId = undefined;
     voiceFieldSection = undefined;
-    if (offlineRecordingAvailable() && (useRecording || !navigator.onLine || !SpeechRecognition ||
-        preferLocalRecording || preferCameraRecorder || appleCameraRecorder())) {
+    if (restart || microphoneRequest || cameraUsesRecorder()) {
         cameraVoiceActive = true;
-        void recordOfflineVoice(target, undefined, true, microphoneRequest);
+        void recordOfflineVoice(target, undefined, { camera: true, microphoneRequest, restart });
     } else if (SpeechRecognition) {
         cameraVoiceActive = true;
         cameraDictation = { target, shots: [], segments: [], transcript: '' };
-        if (offlineRecordingAvailable()) cameraDictation.backup = startCameraAudioBackup(cameraDictation);
+        // A second mic request can silence WebKit speech. If it fails, let
+        // the recognizer release the mic before starting a recorder.
+        if (!isAppleDevice() && offlineRecordingAvailable()) cameraDictation.backup = startCameraAudioBackup(cameraDictation);
         startVoice(ui.voice, ui.voiceStatus, undefined, showVoiceFallback, cameraDictation);
     }
 }
@@ -2601,7 +2604,7 @@ function startVoice(button, status, save, onUnavailable, camera) {
     recognition = speech;
     voiceButton = button;
     stopRequested = false;
-    speechError = '';
+    let speechError = '';
     speech.lang = 'en-US';
     speech.continuous = true;
     speech.interimResults = true;
@@ -2632,14 +2635,37 @@ function startVoice(button, status, save, onUnavailable, camera) {
     let draft = '';
     let permissionBlocked = false;
     let errorCode;
+    let speechTimer;
+    let endingStalledSpeech = false;
+    // Safari can omit start, result or end. Only time an expected event,
+    // never a pause while the inspector is framing photos.
+    function expectSpeechEvent(delay) {
+        if (!camera || camera.backup || !offlineRecordingAvailable() ||
+            recognition !== speech || stopRequested || endingStalledSpeech) return;
+        clearTimeout(speechTimer);
+        speechTimer = setTimeout(() => {
+            if (recognition !== speech || stopRequested) return;
+            endingStalledSpeech = true;
+            errorCode ||= 'timeout';
+            // Give the recognizer time to release the mic before the existing
+            // end handler switches to recording. Ignore any late callbacks.
+            speechTimer = setTimeout(() => speech.onend(), 750);
+            try { speech.abort(); } catch { /* The service may already be gone. */ }
+        }, delay);
+    }
     setVoiceState(button, 'active');
     status.textContent = 'Starting microphone…';
     speech.onstart = () => {
+        if (recognition !== speech || endingStalledSpeech || errorCode) return;
+        clearTimeout(speechTimer);
         if (stopRequested) {
             try { speech.stop(); } catch { /* The browser may already be finishing. */ }
         } else {
             status.textContent = 'Listening…';
         }
+    };
+    speech.onspeechstart = () => {
+        if (!errorCode) expectSpeechEvent(6000);
     };
     speech.onresult = event => {
         if (recognition !== speech) return;
@@ -2669,6 +2695,7 @@ function startVoice(button, status, save, onUnavailable, camera) {
         if (finalText) transcript = finalText;
         if (partialText) draft = partialText;
         if (partialText) {
+            if (!endingStalledSpeech && !errorCode) clearTimeout(speechTimer);
             if (fieldDictation) {
                 if (camera) {
                     camera.backup?.preview?.stop();
@@ -2678,12 +2705,14 @@ function startVoice(button, status, save, onUnavailable, camera) {
                 } else {
                     setDictationText(ui.voiceText, withStartingText(partialText));
                 }
+            } else {
+                openingSpeechWorked = true;
+                setDictationText(ui.openingText, withOpeningDraft(partialText));
             }
-            else setDictationText(ui.openingText, withOpeningDraft(partialText));
         }
     };
     speech.onerror = event => {
-        if (event.error === 'aborted' && stopRequested) return;
+        if (recognition !== speech || endingStalledSpeech || (event.error === 'aborted' && stopRequested)) return;
         errorCode = event.error;
         permissionBlocked = errorCode === 'not-allowed';
         const errors = {
@@ -2695,14 +2724,18 @@ function startVoice(button, status, save, onUnavailable, camera) {
             'language-not-supported': 'The browser doesn’t support live recognition for this language.'
         };
         speechError = errors[event.error] || 'The browser stopped live dictation.';
+        expectSpeechEvent(750);
     };
     speech.onend = () => {
         if (recognition !== speech) return;
+        clearTimeout(speechTimer);
         clearTimeout(speechStopTimer);
         recognition = undefined;
         voiceButton = undefined;
         if (camera) {
-            const results = camera.results || [];
+            // WebKit may retract its last interim result on Stop. With no
+            // parallel recorder, keep those words and their original times.
+            const results = !camera.backup && draft && !camera.results?.length ? camera.lastResults : camera.results || [];
             camera.segments.push(...results);
             camera.results = [];
             camera.transcript = camera.segments.map(segment => segment.text).join(' ');
@@ -2729,7 +2762,7 @@ function startVoice(button, status, save, onUnavailable, camera) {
                     camera.ended = true;
                     cameraVoiceActive = false;
                     finishCameraDictation();
-                    startCameraDictation(activeItem(), true);
+                    startCameraDictation(activeItem(), { restart: true });
                 });
                 return;
             }
@@ -2775,8 +2808,11 @@ function startVoice(button, status, save, onUnavailable, camera) {
             if (!localFallback) onUnavailable?.();
         }
     };
+    expectSpeechEvent(5000);
     try { speech.start(); }
     catch {
+        clearTimeout(speechTimer);
+        if (recognition !== speech) return;
         recognition = undefined;
         voiceButton = undefined;
         releaseEditor();
@@ -2786,7 +2822,7 @@ function startVoice(button, status, save, onUnavailable, camera) {
             stopCameraAudioBackup(camera);
             camera.backup = undefined;
             finishCameraDictation();
-            if (offlineRecordingAvailable()) startCameraDictation(activeItem(), true);
+            if (offlineRecordingAvailable()) startCameraDictation(activeItem(), { restart: true });
             else {
                 setVoiceState(button, 'idle');
                 status.textContent = 'Unable to start dictation.';

@@ -1,0 +1,145 @@
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright');
+
+(async () => {
+    const browser = await chromium.launch({
+        ...(process.env.APEX_CHROMIUM ? { executablePath: process.env.APEX_CHROMIUM } : { channel: 'chrome' }),
+        args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
+    });
+    try {
+        const page = await browser.newPage({
+            viewport: { width: 390, height: 740 }, isMobile: true, hasTouch: true,
+            userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 Version/18.3 Mobile/15E148 Safari/604.1'
+        });
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.message));
+        await page.route('https://api.openai.com/**', route => route.fulfill({ status: 503 }));
+        await page.addInitScript(() => {
+            localStorage.setItem('chatgpt_api_key', 'sk-test');
+            Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' });
+            const getMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+            window.audioRequests = 0;
+            navigator.mediaDevices.getUserMedia = constraints => {
+                if (constraints.audio) {
+                    window.audioRequests++;
+                    if (window.speech) throw new Error('Two microphone owners');
+                }
+                return getMedia(constraints);
+            };
+            window.speechStarts = 0;
+            window.SpeechRecognition = window.webkitSpeechRecognition = class {
+                start() {
+                    if (window.speech) throw new Error('The previous recognizer still owns the mic');
+                    window.speech = this;
+                    window.speechStarts++;
+                    if (!window.stallStart) this.onstart();
+                }
+                abort() {
+                    // WebKit can release the microphone without reporting end.
+                    window.previousSpeech = this;
+                    window.speech = undefined;
+                }
+                stop() {
+                    setTimeout(() => {
+                        window.speech = undefined;
+                        this.onend();
+                    }, 30);
+                }
+            };
+        });
+        const say = (text, isFinal) => page.evaluate(([transcript, isFinal]) => {
+            const result = Object.assign([{ transcript }], { isFinal });
+            window.speech.onresult({ resultIndex: 0, results: [result] });
+        }, [text, isFinal]);
+        const base = process.env.APEX_TEST_URL || 'http://127.0.0.1:8000';
+        await page.goto(base + '/inspection-capture.html');
+        // A typed opening does not establish that native dictation works.
+        const opening = 'Water loss in the hall bathroom.';
+        await page.locator('#openingVoice').tap();
+        await say(opening, true);
+        assert.equal(await page.locator('#openingText').inputValue(), opening);
+        await page.locator('#openingVoice').tap();
+        await page.locator('#openCamera').tap();
+
+        const shutter = page.locator('#shutter:enabled');
+        const field = page.locator('#captureDock #voiceText');
+        const notes = ['Here is the vanity.', 'Here is the sink.', 'Here is the supply line under the sink.'];
+        for (const [i, text] of notes.entries()) {
+            if (i === 1) await page.locator('#voice:enabled:not([data-recording])').tap();
+            if (i === 2) await page.locator('#openCamera').tap();
+            await shutter.waitFor();
+            await page.locator('#voice[data-recording]').waitFor();
+            await page.waitForFunction(() => window.speech || window.audioRequests, null, { timeout: 4000 });
+            assert.deepEqual(await page.evaluate(() => [window.speechStarts, window.audioRequests, window.speech?.lang]),
+                [i + 2, 0, 'en-US'], 'Use the working opening recognizer without a second microphone owner');
+            const interim = text.slice(0, -1);
+            await say(interim, false);
+            assert.equal(await field.inputValue(), [...notes.slice(0, i), interim].join('\n'));
+            await shutter.tap();
+            await say(text, true);
+            assert.equal(await field.inputValue(), notes.slice(0, i + 1).join('\n'));
+            // Stop just the mic, close the camera with the mic on, then reopen.
+            await page.locator(i === 1 ? '#closeCamera' : '#voice').tap();
+            await page.waitForFunction(text => Object.values(InspectionStore.get().observations)
+                .some(note => note.details === text), text);
+        }
+        await page.evaluate(() => InspectionStore.flush());
+        await page.reload();
+        const saved = await page.evaluate(() => {
+            const { photos, observations } = InspectionStore.get();
+            return {
+                opening: observations['field-capture-opening'].dictated,
+                notes: Object.values(observations).map(note => note.details),
+                links: Object.values(photos).map(photo => {
+                    const note = observations[photo.fieldCaptureNoteId];
+                    return [photo.fieldCaptureShot, note.fieldCaptureShot, note.details];
+                })
+            };
+        });
+        assert.equal(saved.opening, true);
+        assert.deepEqual(saved.notes, [opening, ...notes]);
+        assert.deepEqual(saved.links, notes.map(note => ['water-hall-bathroom', 'water-hall-bathroom', note]));
+
+        // The inspection still knows which speech path worked after a reload.
+        // A service error with no end event must release the recognizer before
+        // requesting the recorder and keep the previous words and shutter link.
+        const fourth = 'The floor is dry.';
+        const fifth = 'The baseboard is dry.';
+        await page.route('https://api.openai.com/v1/audio/transcriptions', route =>
+            route.fulfill({ json: { text: fifth } }));
+        await page.locator('#openCamera').tap();
+        await shutter.waitFor();
+        await say(fourth, true);
+        await shutter.tap();
+        await page.evaluate(() => window.speech.onerror({ error: 'network' }));
+        await page.locator('#voiceStatus').filter({ hasText: /mic restarted/i }).waitFor({ timeout: 6000 });
+        await page.evaluate(() => {
+            window.previousSpeech.onstart();
+            window.previousSpeech.onresult({ results: [Object.assign([{ transcript: 'Stale words.' }], { isFinal: true })] });
+            window.previousSpeech.onend();
+        });
+        await shutter.tap();
+        await page.waitForTimeout(350);
+        await page.locator('#voice[data-recording]').tap();
+        await page.waitForFunction(text => Object.values(InspectionStore.get().observations)
+            .some(note => note.details === text && note.audioKey), fifth);
+        assert.equal(await page.evaluate(() => window.audioRequests), 1);
+        assert.equal(await field.inputValue(), [...notes, fourth, fifth].join('\n'));
+        assert.deepEqual(await page.evaluate(() => {
+            const record = InspectionStore.get();
+            return Object.values(record.photos).slice(-2).map(photo => record.observations[photo.fieldCaptureNoteId]?.details);
+        }), [fourth, fifth]);
+
+        // No start or error callback at all. The shutter must stay usable.
+        await page.reload();
+        await page.evaluate(() => { window.stallStart = true; });
+        await page.locator('#openCamera').tap();
+        await shutter.waitFor();
+        await page.locator('#voiceStatus').filter({ hasText: /mic restarted/i }).waitFor({ timeout: 10000 });
+        assert.equal(await page.evaluate(() => window.audioRequests), 1);
+        assert.ok(await shutter.isEnabled());
+        assert.deepEqual(errors, []);
+    } finally {
+        await browser.close();
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });
