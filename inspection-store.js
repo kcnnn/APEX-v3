@@ -1,6 +1,8 @@
 const INSPECTION_STORE_KEY = 'apex_inspection_record_v1';
 const pendingInspectionSaves = new Set();
 const ASSET_TIMEOUT_MS = 10000;
+// Keep the original capture ID so existing eave photos and their notes stay linked.
+const roofEave = Object.freeze({ id: 'roof-eaves', label: 'Roof - Eave', section: 'Roof edge' });
 let inspectionDatabase;
 
 function inspectionId() { return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`; }
@@ -251,6 +253,10 @@ function readInspectionRecord() {
         const observations = Object.values(record.observations);
         for (const [index, note] of observations.entries()) {
             cleanSavedSpeech(note, observations[index + 1]);
+            if (note.fieldCaptureShot === roofEave.id) {
+                note.section = roofEave.section;
+                note.location = roofEave.label;
+            }
             if (typeof note.location === 'string' && (namedWaterRooms.has(note.fieldCaptureShot) || note.fieldCaptureShot?.startsWith('water-'))) {
                 note.location = captureRoomLabel(note.location);
             }
@@ -259,6 +265,14 @@ function readInspectionRecord() {
             const check = record.notes?.['fieldPhotoReview:' + photo.revision];
             if (check?.issue) check.issue = normalizePhotoIssue(check.issue);
             if (photo.qualityWarning) photo.qualityWarning = normalizePhotoIssue(photo.qualityWarning);
+            if (photo.fieldCaptureShot === roofEave.id) {
+                photo.section = roofEave.section;
+                photo.label = roofEave.label;
+                if (photo.guidedLabelEdited && photo.guidedLabel) {
+                    photo.guidedLabel = photo.guidedLabel.replace(/^(?:Roof · )?Eaves?(?= · |$)/i, roofEave.label);
+                } else delete photo.guidedLabel;
+                continue;
+            }
             const namedRoom = namedWaterRooms.has(photo.fieldCaptureShot);
             if (namedRoom || photo.fieldCaptureShot?.startsWith('water-')) {
                 for (const key of ['label', 'guidedLabel']) {
@@ -449,6 +463,7 @@ window.InspectionStore = {
     },
     get: readCaptionedRecord,
     getForBackup: readInspectionRecord,
+    roofEave,
     normalizePhotoIssue,
     // A retake has a new revision. AI and device blur checks use different
     // wording for the same problem, so one decision covers both.
@@ -588,6 +603,7 @@ window.InspectionStore = {
         for (const { id, revision, label: proposedLabel } of labels) {
             const label = normalizeGuidedPhotoLabel(proposedLabel);
             const photo = record.photos[id];
+            if (photo?.fieldCaptureShot === roofEave.id) continue;
             if ((id.startsWith('guided-photo:') || photo?.fieldCaptureShot) && photo?.revision === revision && !photo.guidedLabelEdited && photo.guidedLabel !== label) {
                 photo.guidedLabel = label;
                 changed = true;

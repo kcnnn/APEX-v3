@@ -29,6 +29,9 @@ Use the room or area first, followed by its identifier, then the subject and det
 | Door damage described by the inspector | Elevation · Front · Door · Mechanical damage at bottom right corner |
 | Window detail | Elevation · Rear · Window · Glazing bead damage · Close-up |
 | Roof detail | Roof · Front slope · Shingle · Close-up |
+| Shingle, underlayment, drip edge or fascia at the roof edge | Roof - Eave |
+
+For hail or wind inspections, tap **New section** and say “I’m at the roof eave” or “I’m at the roof edge.” You can also select **Roof - Eave** under **Roof**. Every photo in this section keeps the **Roof - Eave** caption. Describe the individual components in your notes.
 
 For drawer construction, take one clear close-up of the drawer box, a joint, or a slide. A closed front or a pull alone does not show construction. If APEX misses a clear shot, open the photo in **Review**, choose **Drawer construction**, and tap **Confirm evidence**.
 
@@ -69,7 +72,7 @@ python3 -m http.server 8000 --bind 127.0.0.1
 With Node.js, Playwright and Chrome installed, run the field regression checks in another shell. Set `APEX_CHROMIUM` to an alternate Chromium executable or `APEX_TEST_URL` to a different local server if needed.
 
 ```sh
-node --test --test-concurrency=3 tests/*.test.* tests/{home-workspace-choice,camera-save,capture-sections,section-locations,spoken-sections,section-recordings,photo-narration,overview-sequence,recorded-phrases,supply-line,section-suggestions,room-walkthrough,live-section-check,dictation-apple,dictation-active,dictation-opening,dictation-iphone-start,dictation-opening-record,dictation-handoff,dictation-recovery,dictation-fallback,dictation-integrity,dictation-fragments,dictation-english,dictation-visible,dictation-stall,dictation-workspace,dictation-live,dictation-quiet,automatic-capture,offline-capture,water-capture,door-casing,cached-casing,drawer-construction,field-capture,field-evidence,observation-summary,estimate-report,risk-photo,mobile-capture-layout,guided-inspection,review-delete,review-retake,review-swipe,review-ignore,ignore-followup,claim-notes,backup-unified}.browser.cjs
+node --test --test-concurrency=3 tests/*.test.* tests/{home-workspace-choice,camera-save,capture-sections,section-locations,roof-eave,spoken-sections,section-recordings,photo-narration,overview-sequence,recorded-phrases,supply-line,section-suggestions,room-walkthrough,live-section-check,dictation-apple,dictation-active,dictation-opening,dictation-iphone-start,dictation-opening-record,dictation-handoff,dictation-recovery,dictation-fallback,dictation-integrity,dictation-fragments,dictation-english,dictation-visible,dictation-stall,dictation-workspace,dictation-live,dictation-quiet,automatic-capture,offline-capture,water-capture,door-casing,cached-casing,drawer-construction,field-capture,field-evidence,observation-summary,estimate-report,risk-photo,mobile-capture-layout,guided-inspection,review-delete,review-retake,review-swipe,review-ignore,ignore-followup,claim-notes,backup-unified}.browser.cjs
 ```
 
 For a focused check, run `npm run test:dictation` with the same server and browser settings. It checks that words appear on screen before Stop, including after rotation and when you open the camera during a note. With Playwright WebKit installed, run the same mobile display checks using `APEX_WEBKIT=1 node --test tests/dictation-{iphone-start,visible,stall,workspace}.browser.cjs`.

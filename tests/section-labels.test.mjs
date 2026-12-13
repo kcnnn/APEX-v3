@@ -1,8 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { elevationObservation, exteriorLocations } from '../inspection-section-labels.js';
+import { elevationObservation, exteriorLocations, roofEaveName } from '../inspection-section-labels.js';
 
 const elevationDetail = text => elevationObservation(text).label;
+
+test('eave section names include roof edge and spoken variants, not component names alone', () => {
+    for (const name of ['Roof - Eave', 'roof dash eave', 'Roof eaves', 'eave', 'Eaves', 'roof eve', 'roof-edge', 'edge of the roof']) {
+        assert.equal(roofEaveName('I am at the ' + name + '. Shingle close-up.'), name);
+    }
+    for (const phrase of ['Roof overview', 'Front roof slope', 'Drip edge and fascia', 'Underlayment',
+        'Roof shingle close-up', 'Not the roof eave', 'The evening before', 'Eve']) {
+        assert.equal(roofEaveName(phrase), '');
+    }
+});
 
 test('the direction of the elevation or slope stays separate from component positions', () => {
     assert.deepEqual([...exteriorLocations('Rear elevation, front door.')], ['rear']);

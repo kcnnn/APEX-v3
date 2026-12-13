@@ -7,7 +7,7 @@ import { preparePhoto } from './photo-import.js';
 import { cameraPhotoWarning } from './inspection-photo-quality.js';
 import { mechanicalDamageFromNotes, dictatedDent } from './inspection-damage-notes.js';
 import { photoReviewImage } from './inspection-risk-photo.js?v=5';
-import { elevationObservation, elevationSubjects, exteriorLocations } from './inspection-section-labels.js';
+import { elevationObservation, elevationSubjects, exteriorLocations, roofEaveName } from './inspection-section-labels.js?v=2';
 
 const store = window.InspectionStore;
 const initial = store.get();
@@ -20,7 +20,8 @@ const slopes = ['North', 'East', 'South', 'West'].map(direction => ({
     id: direction.toLowerCase(), label: direction + ' slope', section: 'Roof overview'
 }));
 const roof = { id: 'roof', label: 'Roof', section: 'Roof overview' };
-const roofElements = ['Ridge', 'Valley', 'Flashing', 'Vent', 'Chimney', 'Skylight', 'Eaves', 'Gutter'].map(label => ({
+const roofEave = { ...store.roofEave, lockedSection: true };
+const roofElements = ['Ridge', 'Valley', 'Flashing', 'Vent', 'Chimney', 'Skylight', 'Gutter'].map(label => ({
     id: 'roof-' + label.toLowerCase(), label, section: roof.section, roofElement: true
 }));
 const hailSlopes = ['Front', 'Right', 'Rear', 'Left'].map(side => ({
@@ -97,7 +98,7 @@ function roomChoices() {
 function locationGroups() {
     if (!session.loss) return [];
     const rooms = roomChoices();
-    const outside = [['Elevations', elevations], ['Roof', [roof, ...hailSlopes, ...slopes, ...roofElements]]];
+    const outside = [['Elevations', elevations], ['Roof', [roof, roofEave, ...hailSlopes, ...slopes, ...roofElements]]];
     const inside = ['Rooms', rooms];
     const groups = ['water', 'other'].includes(session.loss) ? [inside, ...outside] : [...outside, inside];
     const custom = session.namedSections?.filter(item => !rooms.includes(item) && !item.pendingLocation);
@@ -137,7 +138,7 @@ function subjectFor(id) {
     if (id === risk.id) return risk;
     return session.namedSections?.find(item => item.id === id) || standardLocations.get(id) || lossDetail;
 }
-const standardLocations = new Map([...elevations, roof, ...hailSlopes, ...slopes, ...roofElements, ...waterRooms, ...interiorRooms,
+const standardLocations = new Map([...elevations, roof, roofEave, ...hailSlopes, ...slopes, ...roofElements, ...waterRooms, ...interiorRooms,
     ...legacySubjects].map(item => [item.id, item]));
 function photoLabel(item) {
     if (item.elevationKey) return 'Elevation · ' + item.label.split(' ')[0];
@@ -307,8 +308,7 @@ function changeCaptureSection(item, proceed = () => changeCaptureSection(item)) 
     // the missing name, or send the next shutter press to a different room.
     const current = activeItem();
     if (current.pendingLocation && current.id !== item.id) {
-        const mic = recording || cameraDictation;
-        if (mic?.target === current) identifySection(current, mic.confirmedText ?? mic.previewText ?? mic.liveText);
+        identifyFromMic(current);
         if (current.pendingLocation) {
             nextSectionAction = proceed;
             render();
@@ -417,12 +417,24 @@ function resumeSectionSwitch() {
     });
 }
 
-function identifySection(target, transcript) {
+function identifyFromMic(target, live = false) {
+    const mic = recording || cameraDictation;
+    if (mic?.target !== target || !target.pendingLocation) return;
+    // Never commit an unfinished browser hypothesis as a section name.
+    const text = mic.confirmedText ?? mic.previewText ?? mic.liveText;
+    try { identifySection(target, text, live); }
+    catch (error) { ui.captureStatus.textContent = error.message; }
+}
+
+function identifySection(target, transcript, live = false) {
     if (!target.pendingLocation || !transcript) return;
     // A late transcription must not dismiss an in-progress manual correction.
     if (ui.newSectionDialog.open && ui.newSectionDialog.dataset.section === target.id) return;
-    for (const sentence of transcript.split(/[.!?\n]+/)) {
+    // The recorder can split "roof" and "eave" across two speech segments.
+    const words = transcript.replace(/\broof[.!?\n]+\s*(?=eaves?\b|eves?\b|edges?\b)/gi, 'roof ');
+    for (const sentence of words.split(/[.!?\n]+/)) {
         const locations = spokenLocations(sentence);
+        if (live && locations[0] === roof && /\broof(?: dash)?[\s,:–—.!?-]*$/i.test(words)) return;
         // A later answer can clarify an earlier sentence mentioning two rooms.
         if (locations.length === 1) return nameSection(target, locations[0]);
     }
@@ -467,6 +479,8 @@ function renderSectionPrompt(item, photos, record) {
             const timer = setTimeout(() => {
                 if (sectionReminder?.id !== id || store.get().id !== recordId) return;
                 sectionReminder.due = true;
+                // Allow a standalone "Roof" before asking for a missing name.
+                identifyFromMic(item);
                 renderFieldEvidence();
             }, 10000);
             sectionReminder = { id, timer, due: false };
@@ -537,7 +551,7 @@ const sectionChecks = new Map();
 function sectionSignals(item, context) {
     const allowed = item.waterRoom ? ['wall', 'cabinet', 'baseboard', 'casing', 'supply-line']
         : item.room ? ['wall', 'mechanical-damage'] : item.elevationKey ? ['downspout', 'mechanical-damage']
-            : item.section === 'Roof overview' ? ['roof-damage'] : [];
+            : item.section === roof.section || item.id === roofEave.id ? ['roof-damage'] : [];
     const text = context.replace(/\s+/g, ' ').trim();
     if (!allowed.length || !text || !window.isAPIKeyConfigured()) return [];
     let state = sectionChecks.get(item.id);
@@ -1111,7 +1125,8 @@ ui.reviewPhotoLocation.onchange = () => {
     const target = subjectFor(ui.reviewPhotoLocation.value);
     if (!photo || photo.fieldCaptureShot === target.id) return;
     try {
-        const label = [photoLabel(target), photoDetail(photo)].filter(Boolean).join(' · ');
+        const label = target.id === roofEave.id && !photo.guidedLabelEdited ? roofEave.label
+            : [photoLabel(target), photoDetail(photo)].filter(Boolean).join(' · ');
         store.moveFieldPhoto(recordId, openedReviewPhoto, {
             fieldCaptureShot: target.id, section: target.section,
             label, elevationKey: target.elevationKey
@@ -1454,7 +1469,8 @@ async function savePhoto(file, target, canvas, shot) {
         const location = original ? target : batchNote ? subjectFor(batchNote.fieldCaptureShot) :
             target === automatic && session.loss === 'water' && session.waterRoom ? subjectFor(session.waterRoom) : target;
         const damageDetail = task?.kind === 'damage' && target.elevationKey && elevationObservation(task.target);
-        const label = task?.kind.startsWith('water-') ? waterRoomPhotoLabel(target, waterVisibleSubject(task.label, new Set()))
+        const label = location.id === roofEave.id ? roofEave.label
+            : task?.kind.startsWith('water-') ? waterRoomPhotoLabel(target, waterVisibleSubject(task.label, new Set()))
             : task?.kind === 'measurement' ? photoLabel(target) + ' · Downspout'
             : damageDetail?.finding ? photoLabel(target) + ' · ' + damageDetail.label
             : task?.kind === 'damage' ? store.damageCaptureLabel(photoLabel(target), task.target) : photoLabel(location);
@@ -1495,6 +1511,7 @@ async function savePhoto(file, target, canvas, shot) {
 const photoSubjects = {
     elevations: elevationSubjects,
     roof: ['Shingle', 'Ridge', 'Flashing', 'Vent', 'Chimney', 'Skylight', 'Valley', 'Gutter', 'Test square', 'Roof accessory'],
+    eave: ['Shingle', 'Underlayment', 'Drip edge', 'Fascia', 'Soffit', 'Gutter', 'Flashing'],
     interior: ['Ceiling', 'Wall', 'Floor', 'Window', 'Door', 'Trim']
 };
 const roomSubjects = [...new Set([...photoSubjects.interior, ...waterFixtureSubjects])];
@@ -1503,6 +1520,7 @@ function refinementsFor(item) {
     if (item.waterRoom) return waterSubjects;
     if (item.room) return roomSubjects;
     if (item.section === 'Elevations') return photoSubjects.elevations;
+    if (item.id === roofEave.id) return photoSubjects.eave;
     if (item.section === 'Roof overview') return photoSubjects.roof;
     if (item === interior) return photoSubjects.interior;
     return null;
@@ -2051,14 +2069,7 @@ function refreshVoiceField(refreshHistory = false) {
         liveEvidenceTimer = setTimeout(() => {
             liveEvidenceTimer = undefined;
             if (store.get().id !== recordId) return;
-            const current = recording || cameraDictation;
-            if (current?.target.pendingLocation) {
-                // Display interim speech immediately, but never commit an
-                // unfinished browser hypothesis as the name of a whole room.
-                const text = current.confirmedText ?? current.previewText ?? current.liveText;
-                try { identifySection(current.target, text); }
-                catch (error) { ui.captureStatus.textContent = error.message; }
-            }
+            identifyFromMic(activeItem(), !sectionReminder?.due);
             renderFieldEvidence();
         }, 200);
     }
@@ -2419,6 +2430,7 @@ function spokenLocations(transcript) {
     const rooms = spokenRooms(transcript);
     const locations = exteriorLocations(transcript);
     if (!rooms.length && !locations.size) {
+        if (roofEaveName(transcript)) return [roofEave];
         for (const element of roofElements) {
             if (new RegExp('(?:^\\s*|\\broof[ ,:-]+|\\b(?:at|on|inspecting|this is) (?:the )?)' + element.label + 's?\\b', 'i').test(transcript)) {
                 locations.add(element.id);
@@ -2468,6 +2480,7 @@ function saveVoiceNote(transcript, target, dictated = true, recordedNote, batch 
 }
 
 function narratedPhotoLabel(item, transcript, cabinet) {
+    if (item.id === roofEave.id) return roofEave.label;
     if (item.elevationKey) return [photoLabel(item), elevationObservation(transcript).label].filter(Boolean).join(' · ');
     if (item.waterRoom || item.room) {
         const subject = waterNarrationSubject(transcript);
@@ -3632,7 +3645,7 @@ ui.newSectionForm.onsubmit = event => {
         ui.sectionStatus.textContent = 'Enter a name for this section.';
         return;
     }
-    const item = items().find(candidate => [candidate.label, photoLabel(candidate)]
+    const item = roofEaveName(name) === name ? roofEave : items().find(candidate => [candidate.label, photoLabel(candidate)]
         .some(label => label.toLowerCase() === name.toLowerCase()));
     startNamedSection(item || { label: name, section: 'Miscellaneous', room: true, waterRoom: session.loss === 'water' });
 };

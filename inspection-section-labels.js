@@ -28,6 +28,16 @@ export function exteriorLocations(text) {
     return locations;
 }
 
+// Speech services sometimes spell "eave" as "eve". Accept that spelling
+// only with "roof". A drip edge or fascia alone doesn't identify a section.
+export function roofEaveName(text) {
+    const names = /\b(?:roof[ ,:·–—-]+(?:dash )?(?:eaves?|eves?|edges?)|(?:edges?|eaves?) of (?:the )?roof|eaves?)\b/gi;
+    for (const match of text.matchAll(names)) {
+        if (!/\b(?:not|rather than)\s+(?:the\s+)?$/i.test(text.slice(0, match.index))) return match[0];
+    }
+    return '';
+}
+
 // Match "window screen" and "garage door" as single components.
 const subjects = new Map(elevationSubjects.map(name => [name.toLowerCase(), name]));
 const componentPattern = new RegExp('\\b(' + [...subjects.keys()].sort((a, b) => b.length - a.length).join('|') + ')s?\\b', 'g');

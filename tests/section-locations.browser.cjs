@@ -52,6 +52,7 @@ const { chromium } = require('playwright');
         const dialog = page.locator('#newSectionDialog');
         const choices = await dialog.locator('#newSectionChoices button').allTextContents();
         checkPlaces(choices);
+        assert.equal(choices.filter(label => label === 'Roof - Eave').length, 1);
         assert.ok(choices.includes('Roof · Front slope'));
         await dialog.getByRole('button', { name: 'Kitchen', exact: true }).tap();
 
