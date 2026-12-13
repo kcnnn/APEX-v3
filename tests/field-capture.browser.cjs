@@ -14,7 +14,7 @@ const { chromium } = require('playwright');
             localStorage.setItem('chatgpt_api_key', 'sk-test');
             window.mockTranscript = 'I’m here to look at the roof.';
             window.SpeechRecognition = class {
-                start() { this.onstart(); }
+                start() { this.onstart(); this.onaudiostart(); }
                 stop() {
                     this.onresult({ resultIndex: 0, results: [
                         Object.assign([{ transcript: window.mockTranscript }], { isFinal: true })

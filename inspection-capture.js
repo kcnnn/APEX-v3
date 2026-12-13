@@ -54,7 +54,8 @@ let cameraDictation;
 let queuedCameraStart;
 let waterCaptureGroup;
 let cameraVoiceActive = false;
-let openingSpeechWorked = initial.observations['field-capture-opening']?.dictated === true;
+let openingSpeechWorked = initial.observations['field-capture-opening']?.dictated === true && !session.openingRecorder;
+let openingRecording;
 let preferCameraRecorder = false;
 let opening = false;
 let preferDeviceCamera = false;
@@ -1948,6 +1949,7 @@ const queuedVoicePreviews = new Set(Object.values(initial.observations)
     .filter(note => note.audioPending && note.audioPreview)
     .map(note => ({ section: note.fieldCaptureShot, text: note.audioPreview, noteId: note.id })));
 function renderVoiceSetup() {
+    refreshOpeningAvailability();
     const pending = Object.values(store.get().observations).some(note => note.audioPending);
     ui.voiceSetup.hidden = !pending || window.isAPIKeyConfigured();
     ui.voiceSetup.href = 'api-setup.html?return=inspection-capture.html';
@@ -2047,6 +2049,15 @@ function recordingTranscript(result, timed) {
     return { text, segments: timed && text ? [{ text }] : [] };
 }
 
+function requestTranscription(audio, timed = false) {
+    const extension = audio.type.match(/^audio\/(mp4|ogg|aac|wav)\b/)?.[1] || 'webm';
+    return fetch('https://api.openai.com/v1/audio/transcriptions', {
+        method: 'POST', body: transcriptionForm(audio, 'field-note.' + extension, timed),
+        signal: AbortSignal.timeout(30000),
+        headers: { Authorization: 'Bearer ' + window.getAPIKey() }
+    });
+}
+
 async function transcribeSavedNotes() {
     if (!navigator.onLine || !window.isAPIKeyConfigured()) return;
     transcriptionRequested = true;
@@ -2060,14 +2071,9 @@ async function transcribeSavedNotes() {
                 try {
                     const audio = await store.readStoredAsset(note.audioKey);
                     if (!audio || !navigator.onLine || !window.isAPIKeyConfigured() || store.get().id !== recordId) continue;
-                    const extension = audio.type.match(/^audio\/(mp4|ogg|aac|wav)\b/)?.[1] || 'webm';
                     const shots = note.cameraShots || [];
                     const timed = shots.length > 1;
-                    const body = transcriptionForm(audio, 'field-note.' + extension, timed);
-                    const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-                        method: 'POST', body, signal: AbortSignal.timeout(30000),
-                        headers: { Authorization: 'Bearer ' + window.getAPIKey() }
-                    });
+                    const response = await requestTranscription(audio, timed);
                     if (!response.ok) {
                         setQueuedVoiceStatus(response.status === 401
                             ? 'Recording saved. OpenAI rejected the transcription key.'
@@ -2388,7 +2394,7 @@ const isAppleDevice = () => navigator.vendor === 'Apple Computer, Inc.' || /iPho
 function cameraUsesRecorder() {
     return offlineRecordingAvailable() && (!navigator.onLine || !SpeechRecognition ||
         preferCameraRecorder || preferLocalRecording ||
-        (isAppleDevice() && !openingSpeechWorked && window.isAPIKeyConfigured()));
+        ((session.openingRecorder || (isAppleDevice() && !openingSpeechWorked)) && window.isAPIKeyConfigured()));
 }
 
 function startCameraDictation(target, { restart = false, microphoneRequest } = {}) {
@@ -2546,10 +2552,12 @@ function openingLoss(transcript) {
     return matches.size === 1 ? [...matches][0] : '';
 }
 
-function saveOpeningNote(transcript, dictated = true) {
-    const loss = openingLoss(transcript);
-    const previous = dictated ? session.openingDraft : '';
-    const details = previous ? previous + '\n' + transcript : transcript;
+function saveOpeningNote(transcript, { previous = '', source = 'speech' } = {}) {
+    const dictated = source !== 'typed';
+    const details = [previous, transcript].filter(Boolean).join('\n');
+    const loss = openingLoss(transcript) || openingLoss(details);
+    if (source === 'recorder') session.openingRecorder = true;
+    else if (dictated) delete session.openingRecorder;
     if (!loss) {
         session.openingDraft = details;
         persist();
@@ -2582,6 +2590,93 @@ function saveOpeningNote(transcript, dictated = true) {
 
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const offlineRecordingAvailable = () => !!(window.MediaRecorder && navigator.mediaDevices?.getUserMedia);
+const openingRecorderAvailable = () => offlineRecordingAvailable() && navigator.onLine && window.isAPIKeyConfigured();
+
+function refreshOpeningAvailability() {
+    if (session.loss || SpeechRecognition || openingRecording) return;
+    const wasDisabled = ui.openingVoice.disabled;
+    ui.openingVoice.disabled = !openingRecorderAvailable();
+    if (ui.openingVoice.disabled) {
+        showOpeningFallback();
+        ui.openingStatus.textContent = !navigator.onLine
+            ? 'Offline. Reconnect for dictation or type the opening note.'
+            : 'Live dictation is unavailable. Type the note or use your keyboard’s microphone.';
+    } else if (wasDisabled) ui.openingStatus.textContent = '';
+}
+
+function setOpeningListening(listening) {
+    showOpeningFallback();
+    ui.openingText.readOnly = listening;
+    ui.openingFallback.toggleAttribute('data-listening', listening);
+}
+
+// The opening defines the inspection. Share the field recorder's live
+// preview and final transcription, but never queue it as a room observation.
+async function recordOpening(restarting = false) {
+    setOpeningListening(true);
+    const previous = ui.openingText.value.trim();
+    const job = openingRecording = { stopped: false };
+    const current = () => openingRecording === job && !job.stopped;
+    const showText = text => setDictationText(ui.openingText, [previous, text].filter(Boolean).join('\n'));
+    setVoiceState(ui.openingVoice, 'active');
+    ui.openingStatus.textContent = 'Starting microphone…';
+    job.preview = startVoicePreview(text => {
+        if (!current()) return;
+        job.previewText = text;
+        showText(text);
+    }, message => {
+        if (current()) ui.openingStatus.textContent = message;
+    });
+    try {
+        const microphone = job.microphone = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (!current()) {
+            microphone.getTracks().forEach(track => track.stop());
+            return;
+        }
+        startRecorder(job, microphone, async audio => {
+            if (openingRecording !== job) return;
+            job.stopped = true;
+            setVoiceState(ui.openingVoice, 'finishing');
+            ui.openingStatus.textContent = 'Transcribing opening note…';
+            let text;
+            try {
+                if (audio && navigator.onLine && window.isAPIKeyConfigured()) {
+                    const response = await requestTranscription(audio);
+                    if (response.ok) text = recordingTranscript(await response.json(), false).text;
+                }
+            } catch { /* Keep the visible draft editable if the upload failed. */ }
+            if (openingRecording !== job) return;
+            releaseOpeningRecorder();
+            if (!text) {
+                ui.openingStatus.textContent = job.previewText
+                    ? 'Check the draft below and tap Use this note.'
+                    : 'No transcript received. Try dictation again or type the note.';
+                return;
+            }
+            showText(text);
+            try { saveOpeningNote(text, { previous, source: 'recorder' }); }
+            catch (error) { ui.openingStatus.textContent = error.message; }
+        });
+        ui.openingStatus.textContent = restarting ? 'Mic restarted. Repeat the opening note.'
+            : job.preview ? 'Listening…' : 'Recording. Tap Stop to transcribe.';
+    } catch (error) {
+        job.preview?.stop();
+        job.microphone?.getTracks().forEach(track => track.stop());
+        if (openingRecording !== job) return;
+        releaseOpeningRecorder();
+        ui.openingStatus.textContent = error.name === 'NotAllowedError'
+            ? 'Microphone blocked. Allow microphone access for this site and try again.'
+            : 'Could not start the microphone. Try again or type the note.';
+    }
+}
+
+function releaseOpeningRecorder() {
+    openingRecording = undefined;
+    setOpeningListening(false);
+    setVoiceState(ui.openingVoice, 'idle');
+    refreshOpeningAvailability();
+}
+
 function setVoiceState(button, state) {
     const start = button === ui.openingVoice ? 'Start dictation'
         : preferLocalRecording ? 'Record voice note' : 'Start voice note';
@@ -2596,9 +2691,19 @@ function setVoiceState(button, state) {
     updateSectionQuestion();
 }
 
-function startVoice(button, status, save, onUnavailable, camera) {
-    if (recognition || !SpeechRecognition) return;
-    const speech = new SpeechRecognition();
+function startVoice(button, status, save, onUnavailable, camera, retriedOpening = false) {
+    if (recognition || openingRecording || !SpeechRecognition) return;
+    const fieldDictation = button === ui.voice;
+    let speech;
+    try { speech = new SpeechRecognition(); }
+    catch (error) {
+        if (fieldDictation) throw error;
+        if (error.name !== 'NotAllowedError' && openingRecorderAvailable()) return void recordOpening();
+        setVoiceState(button, 'idle');
+        setOpeningListening(false);
+        status.textContent = 'Speech recognition unavailable. Check microphone access or type the note.';
+        return;
+    }
     recognition = speech;
     voiceButton = button;
     stopRequested = false;
@@ -2606,24 +2711,20 @@ function startVoice(button, status, save, onUnavailable, camera) {
     speech.lang = 'en-US';
     speech.continuous = true;
     speech.interimResults = true;
-    const fieldDictation = button === ui.voice;
-    const openingDraft = !fieldDictation ? session.openingDraft : '';
     const startingText = camera?.transcript || (fieldDictation && !camera ? ui.voiceText.value.trim() : '');
     const wordTimes = [];
     if (fieldDictation) {
         showLiveField();
         if (camera) refreshVoiceField();
     } else {
-        showOpeningFallback();
-        ui.openingText.readOnly = true;
-        ui.openingFallback.dataset.listening = '';
+        setOpeningListening(true);
     }
+    const openingDraft = !fieldDictation ? ui.openingText.value.trim() : '';
     const withStartingText = text => [startingText, text].filter(Boolean).join(' ');
     const withOpeningDraft = text => [openingDraft, text].filter(Boolean).join('\n');
     const releaseEditor = () => {
         if (!fieldDictation) {
-            ui.openingText.readOnly = false;
-            delete ui.openingFallback.dataset.listening;
+            setOpeningListening(false);
             return;
         }
         if (camera) restoreAfterRecording(true);
@@ -2639,9 +2740,9 @@ function startVoice(button, status, save, onUnavailable, camera) {
     // Safari can omit start, result or end. Only time an expected event,
     // never a pause while the inspector is framing photos.
     function expectSpeechEvent(delay, timeoutCode = 'timeout') {
-        if (!camera || camera.backup || recognition !== speech || stopRequested || endingStalledSpeech) return;
+        if ((fieldDictation && !camera) || camera?.backup || recognition !== speech || stopRequested || endingStalledSpeech) return;
         clearTimeout(speechTimer);
-        if (timeoutCode !== 'no-input' && !offlineRecordingAvailable()) return;
+        if (camera && timeoutCode !== 'no-input' && !offlineRecordingAvailable()) return;
         speechTimer = setTimeout(() => {
             if (recognition !== speech || stopRequested) return;
             endingStalledSpeech = true;
@@ -2662,10 +2763,10 @@ function startVoice(button, status, save, onUnavailable, camera) {
             clearTimeout(speechTimer);
             // A started speech service isn't proof it received the mic.
             // Give a silent startup one fresh recognizer in the same take.
-            if (camera && isAppleDevice() && !camera.transcript) {
+            if (!fieldDictation || (camera && isAppleDevice() && !camera.transcript)) {
                 status.textContent = 'Waiting for audio…';
-                if (!camera.retriedStartup) expectSpeechEvent(3000, 'no-input');
-                else if (navigator.onLine && window.isAPIKeyConfigured()) expectSpeechEvent(5000);
+                if (!retriedOpening && !camera?.retriedStartup) expectSpeechEvent(3000, 'no-input');
+                else if (!fieldDictation || (navigator.onLine && window.isAPIKeyConfigured())) expectSpeechEvent(5000);
             } else status.textContent = 'Listening…';
         }
     };
@@ -2705,6 +2806,9 @@ function startVoice(button, status, save, onUnavailable, camera) {
         }
         const finalText = results.filter(result => result.isFinal && result.text).map(result => result.text).join(' ');
         const partialText = results.map(result => result.text).filter(Boolean).join(' ');
+        // WebKit can retract the last interim phrase during Stop, leaving
+        // only the unchanged final prefix and dropping the room name.
+        if (!fieldDictation && stopRequested && partialText === transcript && draft.startsWith(transcript + ' ')) return;
         if (finalText) transcript = finalText;
         if (partialText) draft = partialText;
         if (partialText) {
@@ -2726,9 +2830,11 @@ function startVoice(button, status, save, onUnavailable, camera) {
         }
     };
     speech.onerror = event => {
-        if (recognition !== speech || endingStalledSpeech || (event.error === 'aborted' && stopRequested)) return;
+        const denied = event.error === 'not-allowed' || event.error === 'service-not-allowed';
+        if (recognition !== speech || permissionBlocked || (endingStalledSpeech && !denied) ||
+            (event.error === 'aborted' && stopRequested)) return;
         errorCode = event.error;
-        permissionBlocked = errorCode === 'not-allowed';
+        permissionBlocked = denied;
         const errors = {
             'no-speech': 'The browser returned no speech.',
             'not-allowed': 'The browser blocked microphone or speech access. Allow microphone access for this site, then retry.',
@@ -2799,12 +2905,36 @@ function startVoice(button, status, save, onUnavailable, camera) {
             finishCameraDictation();
             return;
         }
+        if (!fieldDictation) {
+            // A silent first start can be transient. Retry the browser once
+            // after it releases the mic. Never restart a stopped or denied mic.
+            if (!draft && !stopRequested && !permissionBlocked) {
+                if (!retriedOpening && (!errorCode || ['no-input', 'no-speech', 'timeout', 'aborted'].includes(errorCode))) {
+                    startVoice(button, status, save, onUnavailable, undefined, true);
+                    return;
+                }
+                if (openingRecorderAvailable()) {
+                    void recordOpening(true);
+                    return;
+                }
+            }
+            releaseEditor();
+            setVoiceState(button, 'idle');
+            if (draft && (stopRequested || transcript === draft) && !permissionBlocked) {
+                setDictationText(ui.openingText, withOpeningDraft(draft));
+                try { save(draft, { previous: openingDraft }); }
+                catch (error) { status.textContent = error.message; }
+            } else {
+                status.textContent = draft ? 'Check the draft below and tap Use this note.'
+                    : speechError || 'No words received. Try dictation again or type the note.';
+            }
+            return;
+        }
         releaseEditor();
         if (transcript) {
             setVoiceState(button, 'idle');
             try {
-                if (fieldDictation) setDictationText(ui.voiceText, withStartingText(transcript));
-                else setDictationText(ui.openingText, withOpeningDraft(transcript));
+                setDictationText(ui.voiceText, withStartingText(transcript));
                 save(withStartingText(transcript));
             } catch (error) { status.textContent = error.message; }
             return;
@@ -2813,8 +2943,7 @@ function startVoice(button, status, save, onUnavailable, camera) {
         setVoiceState(button, 'idle');
         if (draft) {
             onUnavailable?.();
-            const editor = button === ui.openingVoice ? ui.openingText : ui.voiceText;
-            setDictationText(editor, fieldDictation ? withStartingText(draft) : withOpeningDraft(draft));
+            setDictationText(ui.voiceText, withStartingText(draft));
             status.textContent = 'Review and save the draft transcript below.';
         } else {
             const localFallback = button === ui.voice && preferLocalRecording && !permissionBlocked;
@@ -2825,9 +2954,17 @@ function startVoice(button, status, save, onUnavailable, camera) {
     };
     expectSpeechEvent(5000);
     try { speech.start(); }
-    catch {
+    catch (error) {
         clearTimeout(speechTimer);
         if (recognition !== speech) return;
+        if (!fieldDictation) {
+            permissionBlocked = error.name === 'NotAllowedError';
+            errorCode = 'start-failed';
+            speechError = permissionBlocked ? 'Microphone blocked. Allow access for this site and try again.'
+                : 'Unable to start dictation. Try again or type the note.';
+            speech.onend();
+            return;
+        }
         recognition = undefined;
         voiceButton = undefined;
         releaseEditor();
@@ -2854,6 +2991,19 @@ function startVoice(button, status, save, onUnavailable, camera) {
 }
 
 function stopVoice() {
+    if (openingRecording) {
+        if (openingRecording.stopped) return;
+        openingRecording.stopped = true;
+        if (!openingRecording.recorder) {
+            openingRecording.preview?.stop();
+            releaseOpeningRecorder();
+            ui.openingStatus.textContent = '';
+        } else {
+            setVoiceState(ui.openingVoice, 'finishing');
+            stopRecorder(openingRecording);
+        }
+        return;
+    }
     if (cameraDictation?.audioOnly && !cameraDictation.ended) {
         const camera = cameraDictation;
         restoreAfterRecording(true);
@@ -2888,7 +3038,7 @@ function stopVoice() {
     speechStopTimer = setTimeout(() => {
         try { speech.abort(); } catch { /* The browser may have already stopped. */ }
         speech.onend();
-    }, 8000);
+    }, voiceButton === ui.openingVoice ? 2500 : 8000);
     try { speech.stop(); } catch { /* Startup may still be pending. */ }
 }
 
@@ -2899,15 +3049,23 @@ function bindDictation(button, status, save, onUnavailable) {
         preferLocalRecording = true;
         setVoiceState(button, 'idle');
     } else if (!SpeechRecognition) {
-        status.textContent = 'Live dictation is unavailable in this browser.';
-        onUnavailable?.();
+        if (button === ui.openingVoice) refreshOpeningAvailability();
+        else {
+            status.textContent = 'Live dictation is unavailable in this browser.';
+            onUnavailable?.();
+        }
     }
     button.onclick = () => {
+        if (button === ui.openingVoice && openingRecording) return stopVoice();
         if (recognition || recording || (cameraDictation?.audioOnly && !cameraDictation.ended)) {
             if ((button === ui.voice && cameraDictation?.audioOnly) || button === voiceButton || (recording && button === ui.voice)) {
                 stopVoice();
             }
             return;
+        }
+        if (button === ui.openingVoice && (!SpeechRecognition || session.openingRecorder)) {
+            if (openingRecorderAvailable()) return void recordOpening();
+            if (!SpeechRecognition) return refreshOpeningAvailability();
         }
         if (button === ui.voice) {
             if (!clarifyingLocation && (stream || session.activeSection || (session.loss === 'water' && cameraNoteRoom(activeItem()).waterRoom))) {
@@ -3042,9 +3200,10 @@ ui.voiceFallback.onsubmit = event => {
 };
 ui.openingFallback.onsubmit = event => {
     event.preventDefault();
+    if (ui.openingText.readOnly) return;
     const transcript = ui.openingText.value.trim();
     if (!transcript) return;
-    try { saveOpeningNote(transcript, false); }
+    try { saveOpeningNote(transcript, { source: 'typed' }); }
     catch (error) { ui.openingStatus.textContent = error.message; }
 };
 window.addEventListener('storage', event => {
@@ -3220,7 +3379,7 @@ ui.clarifyPhotoLocation.onclick = () => {
 };
 ui.reloadApp.onclick = async () => {
     const unsavedText = editor => !editor.closest('[hidden]') && !editor.readOnly && editor.value.trim();
-    if (recognition || recording || cameraVoiceActive || opening || pendingPhotos ||
+    if (recognition || recording || openingRecording || cameraVoiceActive || opening || pendingPhotos ||
         unsavedText(ui.voiceText) || unsavedText(ui.openingText)) {
         ui.appUpdateStatus.textContent = 'Finish recording or save your note before reloading.';
         return;
