@@ -2,7 +2,7 @@
 
 [Open Apex](https://kcnnn.github.io/APEXv2/) · [Field capture](https://kcnnn.github.io/APEXv2/inspection-capture.html) · [Backup and restore](INSPECTION-BACKUP.md)
 
-Apex helps an adjuster photograph a loss, dictate observations and leave with a consistent inspection file while staying available to the insured. The camera is the primary workspace. The detailed workspace supports structured observations and specialized roof documentation.
+Apex helps adjusters photograph a loss and dictate observations. It organizes photos and notes by section for review and export.
 
 ## Field workflow
 
