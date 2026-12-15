@@ -1,8 +1,8 @@
 const INSPECTION_STORE_KEY = 'apex_inspection_record_v1';
 const pendingInspectionSaves = new Set();
-// Blank stand-ins for a saved record that could not be read. Writing one back
-// would destroy the saved inspection, so writes of these are refused.
-const unreadableRecords = new WeakSet();
+// A placeholder can be displayed, but must never be saved or backed up as real work.
+// Keep the exact raw text when available. A failed storage read has no snapshot.
+const unreadableRecords = new WeakMap();
 const UNREADABLE_MESSAGE = 'The saved inspection could not be read, so this change was not saved. Your stored data has been left untouched.';
 const ASSET_TIMEOUT_MS = 10000;
 // Keep the original capture ID so existing eave photos and their notes stay linked.
@@ -233,20 +233,27 @@ function cleanSavedSpeech(note, following) {
     }
 }
 
+function emptyInspection() {
+    return { startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {}, observations: {}, sectionStates: {} };
+}
+
+function hasInspectionWork(record) {
+    return [record.photos, record.observations, record.absences, record.notes, record.property, record.deletedItems, record.sectionStates]
+        .some(value => Object.keys(value || {}).length);
+}
+
 function readInspectionRecord() {
-    let stored = null;
+    let stored;
     try {
         stored = localStorage.getItem(INSPECTION_STORE_KEY);
-        const record = JSON.parse(stored) || {
-            startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {}
-        };
-        if (!record.id) {
-            record.id = inspectionId();
-            // A full device must not make an otherwise good record unreadable.
-            try { localStorage.setItem(INSPECTION_STORE_KEY, JSON.stringify(record)); } catch { /* The next write reports it. */ }
+        // Only a missing key indicates a first visit. Even valid JSON can be a damaged record.
+        const record = stored === null ? emptyInspection() : JSON.parse(stored);
+        const isMap = value => value && typeof value === 'object' && !Array.isArray(value);
+        if (!isMap(record) || !isMap(record.photos) || !isMap(record.notes)) throw new Error('Invalid inspection data.');
+        for (const key of ['observations', 'absences', 'sectionStates']) {
+            if (record[key] === undefined) record[key] = {};
+            if (!isMap(record[key])) throw new Error('Invalid inspection entries.');
         }
-        record.observations ||= {};
-        record.sectionStates ||= {};
         // Rename presentation metadata, not IDs or IndexedDB keys referenced by notes.
         const renameSection = value => {
             if (!value || typeof value !== 'object') return;
@@ -327,13 +334,16 @@ function readInspectionRecord() {
             const testPrefix = ['before','during','after'].includes(photo.brittlePhase) ? `Brittle test · ${photo.brittlePhase === 'before' ? 'Before test' : photo.brittlePhase === 'during' ? 'During lift' : 'After test'}` : '';
             photo.label=[prefix,chimneyPrefix,testPrefix,title || (testPrefix ? '' : 'Detail photo')].filter(Boolean).join(' · ');
         }
-        return record;
-    } catch (error) {
-        const blank = { id: inspectionId(), startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {}, observations: {}, sectionStates: {} };
-        if (stored !== null) {
-            console.error('Saved inspection could not be read.', error);
-            unreadableRecords.add(blank);
+        // Never update legacy metadata until the entire saved record has been read.
+        if (!record.id) {
+            record.id = inspectionId();
+            try { localStorage.setItem(INSPECTION_STORE_KEY, JSON.stringify(record)); }
+            catch { /* A full device can still display a valid record. The next write reports the error. */ }
         }
+        return record;
+    } catch {
+        const blank = { ...emptyInspection(), id: inspectionId() };
+        unreadableRecords.set(blank, stored);
         return blank;
     }
 }
@@ -430,11 +440,16 @@ function readCaptionedRecord() {
     return record;
 }
 
-function writeInspectionRecord(record) {
+function requireReadable(record) {
     if (unreadableRecords.has(record)) {
         window.dispatchEvent(new CustomEvent('inspection-save-error', { detail: UNREADABLE_MESSAGE }));
         throw new Error(UNREADABLE_MESSAGE);
     }
+    return record;
+}
+
+function writeInspectionRecord(record) {
+    requireReadable(record);
     record.updatedAt = new Date().toISOString();
     try { localStorage.setItem(INSPECTION_STORE_KEY, JSON.stringify(record)); }
     catch (error) {
@@ -478,28 +493,33 @@ function makeThumbnail(dataUrl) {
 
 window.InspectionStore = {
     startNew() {
-        writeInspectionRecord({ startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {} });
+        requireReadable(readInspectionRecord());
+        writeInspectionRecord({ ...emptyInspection(), id: inspectionId() });
     },
-    // Replace the active inspection, keeping the previous one on this device.
+    // Replace the active inspection only after the recovery transaction commits.
     async replaceInspection() {
+        if (pendingInspectionSaves.size) throw new Error('Wait for saving to finish.');
         const current = readInspectionRecord();
-        const fresh = { id: inspectionId(), startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {}, observations: {}, sectionStates: {} };
+        const fresh = { ...emptyInspection(), id: inspectionId() };
         if (unreadableRecords.has(current)) {
-            // Keep the raw text for manual recovery before it is replaced.
-            await originalTransaction(`recovery:unreadable:${fresh.id}`, localStorage.getItem(INSPECTION_STORE_KEY));
-            writeInspectionRecord(fresh);
-            return;
+            const raw = unreadableRecords.get(current);
+            if (typeof raw !== 'string') throw new Error(UNREADABLE_MESSAGE);
+            await originalTransaction(`recovery:unreadable:${fresh.id}`, raw);
+            if (pendingInspectionSaves.size || localStorage.getItem(INSPECTION_STORE_KEY) !== raw) {
+                throw new Error('The saved inspection changed. Try again.');
+            }
+        } else if (hasInspectionWork(current)) {
+            return this.activateRestoredRecord(fresh, [], JSON.stringify(current));
+        } else if (current.restoreRecoveryKey) {
+            // Starting over while still empty must keep the link to earlier work.
+            fresh.restoreRecoveryKey = current.restoreRecoveryKey;
         }
-        const hasWork = [current.photos, current.observations, current.absences, current.notes, current.property, current.deletedItems]
-            .some(value => Object.keys(value || {}).length);
-        if (hasWork) return this.activateRestoredRecord(fresh, [], JSON.stringify(current));
-        // Replacing an empty record must not drop the way back to earlier work.
-        if (current.restoreRecoveryKey) fresh.restoreRecoveryKey = current.restoreRecoveryKey;
         writeInspectionRecord(fresh);
     },
-    isUnreadable: () => unreadableRecords.has(readInspectionRecord()),
+    isUnreadable: (record = readInspectionRecord()) => unreadableRecords.has(record),
+    hasWork: hasInspectionWork,
     get: readCaptionedRecord,
-    getForBackup: readInspectionRecord,
+    getForBackup: () => requireReadable(readInspectionRecord()),
     roofEave,
     normalizePhotoIssue,
     // A retake has a new revision. AI and device blur checks use different
@@ -539,14 +559,20 @@ window.InspectionStore = {
     readStoredAsset: key => originalTransaction(key),
     async activateRestoredRecord(record, assets, expected) {
         if (pendingInspectionSaves.size || JSON.stringify(readInspectionRecord()) !== expected) throw new Error('The inspection changed during restore. Try again after saving finishes.');
-        const previous=readInspectionRecord(), recoveryKey=`recovery:${inspectionId()}`;
-        const db=await inspectionOriginals();
-        await new Promise((resolve,reject)=>{
-            const tx=db.transaction('photos','readwrite'), store=tx.objectStore('photos');
-            store.put(JSON.stringify(previous),recoveryKey);
-            for(const [key,value] of assets) store.put(value,key);
-            tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error || new Error('Restore storage failed.'));
-        });
+        // Archive the same snapshot we just verified, even if another tab edits the record.
+        const recoveryKey = `recovery:${inspectionId()}`;
+        if (!assets.length) {
+            await originalTransaction(recoveryKey, expected);
+        } else {
+            const db = await inspectionOriginals();
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction('photos', 'readwrite'), store = tx.objectStore('photos');
+                store.put(expected, recoveryKey);
+                for (const [key, value] of assets) store.put(value, key);
+                tx.oncomplete = resolve;
+                tx.onerror = tx.onabort = () => reject(tx.error || new Error('Restore storage failed.'));
+            });
+        }
         if (pendingInspectionSaves.size || JSON.stringify(readInspectionRecord()) !== expected) throw new Error('The inspection changed during restore. Your current inspection was kept.');
         record.restoreRecoveryKey=recoveryKey;
         writeInspectionRecord(record);

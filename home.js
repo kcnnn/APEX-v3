@@ -10,23 +10,26 @@ function showCurrentInspection() {
     const record = InspectionStore.get();
     const photos = Object.keys(record.photos).length;
     const notes = Object.keys(record.observations).length;
-    const unreadable = InspectionStore.isUnreadable();
-    const active = unreadable || photos || notes || Object.keys(record.absences || {}).length || Object.keys(record.notes || {}).length ||
-        Object.keys(record.property || {}).length || Object.keys(record.deletedItems || {}).length || record.restoreRecoveryKey;
-    startNew.hidden = review.hidden = !active;
+    const unreadable = InspectionStore.isUnreadable(record);
+    const active = unreadable || InspectionStore.hasWork(record) || record.restoreRecoveryKey;
+    startNew.hidden = !active;
+    review.hidden = !active || unreadable;
+    capture.hidden = unreadable;
+    document.getElementById('workspaceRecovery').hidden = unreadable;
+    document.getElementById('workspaceUnreadable').hidden = !unreadable;
     // The landing illustration must never look like evidence for the active address.
     document.querySelector('.home-visual').hidden = !!active;
+    if (unreadable) {
+        title.textContent = 'Saved inspection could not be read';
+        description.textContent = 'Your stored data has been left untouched. Reload to try again or start a new inspection.';
+        document.getElementById('workspaceCurrent').textContent = title.textContent;
+        return;
+    }
     title.textContent = active ? record.property?.address || 'Current inspection' : 'Property inspection';
     capture.textContent = active ? 'Continue inspection' : 'Start inspection';
     const counts = photos + (photos === 1 ? ' photo' : ' photos') + ' · ' + notes + (notes === 1 ? ' note' : ' notes');
     description.textContent = active ? counts : initialDescription;
     document.getElementById('workspaceCurrent').textContent = title.textContent + ' · ' + counts;
-    if (unreadable) {
-        review.hidden = true;
-        title.textContent = 'Saved inspection could not be read';
-        description.textContent = 'Your stored data has been left untouched. New changes will not save until you start a new inspection.';
-        document.getElementById('workspaceCurrent').textContent = title.textContent;
-    }
 }
 
 showCurrentInspection();
@@ -37,15 +40,21 @@ startNew.onclick = () => {
     document.getElementById('workspaceError').textContent = '';
     dialog.showModal();
 };
+dialog.oncancel = event => {
+    if (document.getElementById('workspaceNew').disabled) event.preventDefault();
+};
 document.getElementById('workspaceCancel').onclick = () => dialog.close();
 document.getElementById('workspaceNew').onclick = async event => {
     const button = event.currentTarget;
-    button.disabled = true;
+    const cancel = document.getElementById('workspaceCancel');
+    button.disabled = cancel.disabled = true;
     try {
         await InspectionStore.replaceInspection();
+        dialog.close();
         location.href = 'inspection-capture.html';
     } catch {
-        document.getElementById('workspaceError').textContent = 'Unable to start a new inspection. Check browser storage and try again.';
-        button.disabled = false;
+        document.getElementById('workspaceError').textContent = 'Unable to start a new inspection. Your current data is unchanged. Check device storage and try again.';
+    } finally {
+        button.disabled = cancel.disabled = false;
     }
 };

@@ -38,7 +38,8 @@
     <dialog id="workspaceChoice" aria-labelledby="workspaceChoiceTitle">
         <h2 id="workspaceChoiceTitle">Start a new inspection?</h2>
         <p id="workspaceCurrent"></p>
-        <p>The current inspection stays on this device. You can return to it from Review under Backup / restore. <a href="inspection-review.html#backup">Back up the current inspection</a> to keep a copy elsewhere.</p>
+        <p id="workspaceRecovery">The current inspection stays on this device. Use <strong>Backup / restore</strong> to return to it. <a href="inspection-review.html#backup">Back up the current inspection</a> to keep a copy elsewhere.</p>
+        <p id="workspaceUnreadable" hidden>APEX will keep a copy of the unreadable data on this device for manual recovery. You won’t be able to open that copy in Review.</p>
         <div class="home-actions">
             <button type="button" id="workspaceCancel" class="home-action home-secondary" autofocus>Cancel</button>
             <button type="button" id="workspaceNew" class="home-action home-primary">Replace inspection</button>
