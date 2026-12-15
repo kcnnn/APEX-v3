@@ -12,6 +12,12 @@ Apex helps adjusters photograph a loss and dictate observations. It organizes ph
 4. Open **Review** to see follow-ups, labeled thumbnails and saved notes. Tap a warning to inspect the image. Choose **Ignore** to keep the photo as it is, or **Retake** to link a new shot to the original. Reopen the thumbnail to restore the warning, edit the label or confirm readable evidence. Tap a reminder to open the camera or choose **Ignore** to hide that reminder for this section. You can bring it back under **Ignored reminders**. Ignoring a reminder never marks evidence as collected.
 5. Open the inspection record to review the summary, unpriced Xactimate scope and supporting photos. Check quantities and codes before relying on the scope. Download the report and labeled ZIP. Keep a separate private backup before replacing the inspection.
 
+## Dictated scope
+
+Describe the work during a normal section note. For example, say “Twelve feet of drywall and six feet of baseboard that’s three inches tall. Paint baseboards.” The inspection report lists 12 LF of drywall, 6 LF of three-inch baseboard and 6 LF of painting under that section. Say “square feet” when you mean area. APEX keeps inch dimensions in the description and only reuses a matching measurement when it is unambiguous.
+
+Items come from saved inspection notes and work offline. Tap **Note** to check the source or correct its wording. **Remove** excludes a line from the report and keeps the observation. The list stays hidden until there is work to show. APEX can show trade categories and carry through a spoken Xactimate code or a configured match. The report is unpriced and has no live Xactimate price list or direct sync.
+
 ## File quality
 
 Use the room or area first, followed by its identifier, then the subject and detail.
@@ -72,7 +78,7 @@ python3 -m http.server 8000 --bind 127.0.0.1
 With Node.js, Playwright and Chrome installed, run the field regression checks in another shell. Set `APEX_CHROMIUM` to an alternate Chromium executable or `APEX_TEST_URL` to a different local server if needed.
 
 ```sh
-node --test --test-concurrency=3 tests/*.test.* tests/{home-workspace-choice,camera-save,opening-cause,capture-sections,section-locations,roof-eave,spoken-sections,section-recordings,photo-narration,overview-sequence,recorded-phrases,supply-line,section-suggestions,room-walkthrough,live-section-check,dictation-apple,dictation-active,dictation-opening,dictation-iphone-start,dictation-opening-record,dictation-handoff,dictation-recovery,dictation-fallback,dictation-integrity,dictation-fragments,dictation-english,dictation-visible,dictation-stall,dictation-workspace,dictation-live,dictation-quiet,automatic-capture,offline-capture,water-capture,door-casing,cached-casing,drawer-construction,field-capture,field-evidence,observation-summary,estimate-report,risk-photo,mobile-capture-layout,guided-inspection,review-delete,review-retake,review-swipe,review-ignore,ignore-followup,claim-notes,backup-unified}.browser.cjs
+node --test --test-concurrency=3 tests/*.test.* tests/{home-workspace-choice,camera-save,opening-cause,capture-sections,section-locations,roof-eave,spoken-sections,section-recordings,photo-narration,overview-sequence,recorded-phrases,supply-line,section-suggestions,room-walkthrough,live-section-check,dictation-apple,dictation-active,dictation-opening,dictation-iphone-start,dictation-opening-record,dictation-handoff,dictation-recovery,dictation-fallback,dictation-integrity,dictation-fragments,dictation-english,dictation-visible,dictation-stall,dictation-workspace,dictation-live,dictation-quiet,automatic-capture,offline-capture,water-capture,door-casing,cached-casing,drawer-construction,field-capture,field-evidence,observation-summary,estimate-report,dictated-scope,risk-photo,mobile-capture-layout,guided-inspection,review-delete,review-retake,review-swipe,review-ignore,ignore-followup,claim-notes,backup-unified}.browser.cjs
 ```
 
 For a focused check, run `npm run test:dictation` with the same server and browser settings. It checks that words appear on screen before Stop, including after rotation and when you open the camera during a note. With Playwright WebKit installed, run the same mobile display checks using `APEX_WEBKIT=1 node --test tests/dictation-{iphone-start,visible,stall,workspace}.browser.cjs`.

@@ -1,5 +1,5 @@
 import { gableAssumption } from './inspection-roof-form.js';
-import { summaryDetails, supportedWording } from './inspection-summary-evidence.js';
+import { summaryDetails, supportedWording } from './inspection-summary-evidence.js?v=2';
 
 const summaryPanel = document.getElementById('reviewObservationSummary');
 const summaryBody = document.getElementById('reviewSummaryBody');

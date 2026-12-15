@@ -25,6 +25,8 @@ const { chromium } = require('playwright');
         });
         await page.reload();
         await page.locator('#reviewSummaryBody').getByText(/For Bathroom, I noted.*Water staining under the sink/).waitFor();
+        assert.ok(await page.locator('#reviewEstimate').isHidden());
+        assert.equal(await page.locator('#estimateForm, #estimateEditor').count(), 0);
         const sections = page.locator('#reviewContent .review-section h2');
         assert.deepEqual(await sections.allTextContents(), ['Miscellaneous']);
         const [bathroomReport] = await Promise.all([
@@ -67,18 +69,23 @@ const { chromium } = require('playwright');
         await page.locator('[data-section="Roof edge"] article.review-note article.review-note')
             .getByText(/Gutter profile needs a close-up/).waitFor();
         const cards = page.locator('#estimateRows article');
-        const known = cards.filter({ hasText: 'Replace three' });
-        await known.getByRole('heading', { name: /SFG GSG/ }).waitFor();
+        const known = cards.filter({ hasText: 'Replace gutter splashguards' });
+        assert.match(await known.innerText(), /SFG GSG/);
         assert.match(await known.innerText(), /3 EA/);
-        assert.match(await cards.filter({ hasText: 'Replace 2 EA' }).innerText(), /Rear elevation/);
-        const draft = cards.filter({ hasText: 'Replace 16' });
-        assert.match(await draft.innerText(), /Code to confirm/);
+        const rear = page.locator('.estimate-area').filter({ hasText: 'Rear elevation' });
+        assert.match(await rear.innerText(), /2 EA/);
+        assert.match(await rear.innerText(), /SFG GSG/);
+        const draft = cards.filter({ hasText: 'Replace gutter' }).filter({ hasNotText: 'splashguards' });
         assert.match(await draft.innerText(), /16 LF/);
+        assert.doesNotMatch(await draft.innerText(), /SFG GSG/);
         assert.equal(await cards.count(), 3);
 
-        await known.getByRole('button', { name: 'Edit' }).click();
-        await page.getByLabel('Quantity', { exact: true }).fill('4');
-        await page.getByRole('button', { name: 'Save line item' }).click();
+        // A corrected observation updates the item directly, without a second editor.
+        await page.evaluate(() => {
+            const note = InspectionStore.get().observations.scope;
+            InspectionStore.saveObservation({ ...note, details: 'Replace four gutter splashguards.' });
+        });
+        assert.match(await known.innerText(), /4 EA/);
         await page.reload();
         await known.getByText('4 EA', { exact: true }).waitFor();
 
@@ -88,10 +95,15 @@ const { chromium } = require('playwright');
         ]);
         const html = await readFile(await download.path(), 'utf8');
         assert.match(html, /Xactimate line items/);
-        assert.match(html, /SFG GSG · Replace three gutter splashguards/);
+        assert.match(html, /Replace gutter splashguards<\/h4>/);
+        assert.match(html, /SFG GSG · /);
         assert.match(html, />4 EA</);
-        assert.match(html, /Code to confirm · Replace 16 linear feet/);
+        assert.match(html, />16 LF</);
         assert.doesNotMatch(html, /id="estimateForm"/);
+        await known.getByRole('button', { name: 'Remove' }).click();
+        assert.equal(await known.count(), 0);
+        await page.getByRole('button', { name: 'Undo', exact: true }).click();
+        assert.match(await known.innerText(), /4 EA/);
         await known.getByRole('button', { name: 'Remove' }).click();
         await page.reload();
         assert.equal(await known.count(), 0);
@@ -205,7 +217,28 @@ const { chromium } = require('playwright');
             return [image.naturalWidth, image.naturalHeight];
         }, await readFile(await retakeReport.path(), 'utf8'));
         assert.deepEqual(exported, [1600, 900]);
-        console.log('Xactimate scope, linked field photos, room grouping and report downloads passed.');
+        await page.waitForFunction(() => navigator.serviceWorker.controller);
+        await page.context().setOffline(true);
+        await page.reload();
+        await page.evaluate(() => {
+            const note = InspectionStore.get().observations.base;
+            InspectionStore.saveObservation({ ...note, id: 'paint', details: 'Paint baseboards.', photoId: undefined });
+        });
+        const paint = cards.filter({ hasText: 'Paint baseboards' });
+        assert.match(await paint.innerText(), /12 LF/);
+        assert.equal(await paint.locator('.estimate-source a').count(), 2);
+        await paint.getByRole('link', { name: 'Measurement' }).click();
+        assert.match(await page.locator('.review-note:target').innerText(), /Replace 12 linear feet/);
+        await page.evaluate(() => {
+            const note = InspectionStore.get().observations.base;
+            InspectionStore.saveObservation({ ...note, details: 'Replace six feet of baseboard.' });
+        });
+        assert.match(await paint.innerText(), /6 LF/);
+        const token = await page.evaluate(() => InspectionStore.deleteReviewItem('observations', 'base'));
+        assert.equal(await paint.locator('.estimate-quantity').count(), 0);
+        await page.evaluate(key => InspectionStore.restoreReviewItem(key), token);
+        assert.match(await paint.innerText(), /6 LF/);
+        console.log('Xactimate scope, linked field photos, room grouping, offline edits and report downloads passed.');
     } finally {
         await browser.close();
     }

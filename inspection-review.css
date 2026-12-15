@@ -15,7 +15,7 @@ p:empty, .review-grid:empty { display: none; }
 .muted { color: var(--quiet); font-size: .9rem; }
 #reviewProperty { font-size: 1.12rem; font-weight: 600; }
 .review-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1.3rem; }
-.review-actions button, .review-actions a, #reviewPhotoClose, .estimate-line button, #estimateForm button {
+.review-actions button, .review-actions a, #reviewPhotoClose {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -31,14 +31,14 @@ p:empty, .review-grid:empty { display: none; }
     color: var(--ink);
     line-height: 1.25;
 }
-#reviewDownloadReport, #claimNotesCopy, #estimateForm button[type=submit] {
+#reviewDownloadReport, #claimNotesCopy {
     background: var(--accent);
     border-color: transparent;
     color: white;
 }
 #reviewDownloadReport { order: -1; }
 #backup { font: inherit; margin: .45rem 0; background: transparent; border: none; padding: 0; }
-#backup summary, #estimateEditor summary { padding: .75rem 0; font-size: .92rem; color: var(--quiet); font-weight: 600; }
+#backup summary { padding: .75rem 0; font-size: .92rem; color: var(--quiet); font-weight: 600; }
 #backup[open] { border-radius: 14px; background: white; padding: .25rem 1rem 1rem; }
 #backup[open] p { margin: 0 0 .5rem; }
 .review-section { margin-top: 1.8rem; padding-top: 1.35rem; border-top: 1px solid var(--line); }
@@ -56,7 +56,7 @@ p:empty, .review-grid:empty { display: none; }
 .review-note, .review-photo, .review-absence { border-radius: 16px; background: white; border: 1px solid var(--line); }
 .review-photo, .review-absence { padding: .9rem; }
 .review-absence { border-left: 4px solid var(--quiet); }
-.review-photo:target { scroll-margin-top: 1rem; outline: 3px solid var(--accent); }
+.review-note:target, .review-photo:target { scroll-margin-top: 1rem; outline: 3px solid var(--accent); }
 .review-photo img { display: block; width: 100%; height: 235px; object-fit: contain; border-radius: 10px; background: var(--canvas); }
 .review-photo h3, .review-absence h3 { font-size: 1.1rem; margin: .95rem 0 .45rem; }
 .review-photo > p, .review-absence > p { margin: 0; font-size: .88rem; color: var(--quiet); }
@@ -65,7 +65,6 @@ p:empty, .review-grid:empty { display: none; }
 .review-evidence-links a { font-weight: 550; }
 #reviewPhotoDialog { border-radius: var(--radius); }
 #reviewPhotoCaption { font-weight: 600; }
-#estimateForm input, #estimateForm select { max-width: 100%; border: 1px solid #bbbcc3; border-radius: 10px; }
 @media (max-width: 640px) {
     header .review-actions { display: grid; grid-template-columns: 1fr 1fr; }
     header .review-actions > * { font-size: .88rem; padding-inline: .4rem; }
@@ -116,13 +115,22 @@ p:empty, .review-grid:empty { display: none; }
 .review-observation-summary p { margin: 0; line-height: 1.5; }
 #reviewSummaryStatus:empty { display: none; }
 
-#estimateRows { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:12px; }
-.estimate-line { padding:14px; border:1px solid #dedede; border-radius:10px; background:white; break-inside:avoid; overflow-wrap:anywhere; }
-.estimate-line h3 { margin:0 0 8px; }
-.estimate-line p { margin:6px 0; }
-.estimate-line button, #estimateForm button { min-height:44px; padding:8px 12px; margin:8px 8px 0 0; }
-#estimateEditor { margin-top:16px; }
-#estimateEditor summary { cursor:pointer; font-weight:700; }
-#estimateForm { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:12px; margin:12px 0; }
-#estimateForm label { display:grid; gap:4px; }
-#estimateForm input, #estimateForm select { min-width:0; min-height:44px; padding:6px; font:inherit; }
+.estimate-area { margin-top: 1.25rem; }
+.estimate-area h3 { margin: 0 0 .55rem; font-size: 1.12rem; break-after: avoid; }
+.estimate-list { border-radius: 16px; border: 1px solid var(--line); background: white; padding: 0 1rem; }
+.estimate-line { display: grid; grid-template-columns: minmax(0,1fr) auto; column-gap: .65rem; padding: .9rem 0; break-inside: avoid; }
+.estimate-line + .estimate-line { border-top: 1px solid var(--line); }
+.estimate-line h4, .estimate-quantity { font-size: 1rem; font-weight: 600; line-height: 1.4; margin: 0; }
+.estimate-quantity { text-align: right; font-variant-numeric: tabular-nums; }
+.estimate-source { grid-column: 1; grid-row: 2; }
+.estimate-line a { color: var(--ink); text-decoration-color: #afb1b7; }
+.estimate-source, .estimate-line .review-evidence-links { margin: .35rem 0 0; font-size: .87rem; color: var(--quiet); }
+.estimate-line .review-evidence-links { grid-column: 1 / -1; }
+.estimate-line button, #estimateStatus button {
+    border: 0; background: none; color: var(--active); font-size: .87rem;
+    min-height: 44px; padding: 0 .4rem; margin: -.45rem -.4rem -.65rem 0; justify-self: end;
+}
+.estimate-line button { grid-column: 2; grid-row: 2; color: var(--quiet); }
+.estimate-line button:hover, .estimate-line a:hover { color: var(--active); }
+#estimateStatus:not(:empty) { margin: .75rem 0; }
+#estimateStatus button { font-weight: 600; margin: 0 0 0 .5rem; }

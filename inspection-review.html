@@ -6,7 +6,7 @@
     <title>Inspection report | APEX</title>
     <link rel="stylesheet" href="apex-ui.css">
     <link rel="stylesheet" href="inspection-field.css">
-    <link rel="stylesheet" href="inspection-review.css?v=4">
+    <link rel="stylesheet" href="inspection-review.css?v=5">
 </head>
 <body>
 <main class="review-shell">
@@ -32,26 +32,11 @@
         <div id="reviewSummaryBody"></div>
         <p id="reviewSummaryStatus" class="review-manage" role="status"></p>
     </section>
-    <section id="reviewEstimate" class="review-section" aria-labelledby="estimateTitle">
+    <section id="reviewEstimate" class="review-section" aria-labelledby="estimateTitle" hidden>
         <h2 id="estimateTitle">Xactimate line items</h2>
-        <p>Unpriced scope for adjuster review.</p>
-        <p id="estimateEmpty">No Xactimate line items recorded.</p>
+        <p>Unpriced scope from inspection notes</p>
         <div id="estimateRows"></div>
-        <details id="estimateEditor" class="review-manage">
-            <summary>Add a line item</summary>
-            <p>Start a note with the work to carry into scope. Say or enter “Xactimate code” followed by the code when you know it.</p>
-            <form id="estimateForm">
-                <label>Xactimate code <input name="code" placeholder="SFG GSG" maxlength="30"></label>
-                <label>Work description <input name="description" required maxlength="240"></label>
-                <label>Quantity <input name="quantity" type="number" min="0" step="any"></label>
-                <label>Unit <input name="unit" maxlength="12" placeholder="EA, LF, SF"></label>
-                <label>Location <input name="location" maxlength="120"></label>
-                <label>Supporting observation <select name="noteId"><option value="">Choose an observation</option></select></label>
-                <button type="submit">Save line item</button>
-                <button id="estimateCancel" type="button">Cancel</button>
-            </form>
-        </details>
-        <p id="estimateStatus" class="review-manage" role="status"></p>
+        <div class="review-manage" id="estimateStatus" role="status"></div>
     </section>
     <div id="reviewContent"></div>
 </main>
@@ -64,11 +49,11 @@
 <script src="api-config.js?v=9"></script>
 <script src="observation-extraction.js"></script>
 <script src="inspection-field.js?v=5"></script>
-<script src="inspection-review.js?v=12"></script>
+<script src="inspection-review.js?v=13"></script>
 <script src="claim-notes.js?v=4"></script>
 <script type="module" src="inspection-downloads.js?v=5"></script>
-<script type="module" src="inspection-report-summary.js?v=10"></script>
-<script type="module" src="inspection-estimate.js?v=2"></script>
+<script type="module" src="inspection-report-summary.js?v=11"></script>
+<script type="module" src="inspection-estimate.js?v=3"></script>
 <script type="module" src="apex-offline-register.js"></script>
 </body>
 </html>

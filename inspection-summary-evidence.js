@@ -25,6 +25,7 @@ function summaryPhrase(raw, field, opening) {
     if (water.test(detail) || condition.test(detail) || measurement.test(detail)) return text;
     if (camera.test(detail)) return '';
     if (work.test(detail) || qualification.test(detail) || construction.test(detail)) return text;
+    if (subject.test(detail) && /\b(?:(?:re)?paint|prime|refinish|clean|seal|feet|foot|lf|sf)\b/i.test(detail)) return text;
     if (!/\s/.test(detail)) return '';
     if (subject.test(detail) && description.test(detail)) return text;
     // A specific fixture and location establish the scope of the inspection.

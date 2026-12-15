@@ -89,6 +89,7 @@ function groupReviewCards(record) {
     root.querySelectorAll('[data-delete-kind="observations"]').forEach(button=>noteCards.set(button.dataset.deleteId,button.closest('.review-note')));
     const evidence = reviewPhotoEvidence(record);
     for (const [id, card] of photoCards) card.id = evidence.photos.get(id).anchor;
+    for (const [id, card] of noteCards) card.id = 'review-note-' + id;
     // Retain both originals and make clear which view replaced the earlier one.
     for (const [id, photo] of Object.entries(record.photos)) {
         const earlier = photoCards.get(photo.fieldCaptureRetakeOf);
