@@ -148,5 +148,5 @@ export function mountBackupControls() {
         if(!confirm(`Restore ${Object.keys(bundle.record.photos).length} photos and ${Object.keys(bundle.record.observations).length} observations? This switches the active inspection. The current inspection is kept on this device under Return to previous inspection.`)) return;
         status.textContent='Checking and restoring original photos…';await restoreBackup(bundle);location.reload();
     });
-    panel.querySelector('[data-undo-restore]').onclick=()=>run(async()=>{if(!confirm('Return to the inspection that was active before the last restore? This inspection will be kept too.'))return;await InspectionStore.undoRestore();location.reload();});
+    panel.querySelector('[data-undo-restore]').onclick=()=>run(async()=>{if(!confirm('Return to the inspection that was active before this one? This inspection will be kept too.'))return;await InspectionStore.undoRestore();location.reload();});
 }

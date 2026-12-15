@@ -1,4 +1,4 @@
-import { mountBackupControls } from './inspection-backup.js?v=3';
+import { mountBackupControls } from './inspection-backup.js?v=4';
 import { photoReviewImage } from './inspection-risk-photo.js?v=4';
 
 mountBackupControls();

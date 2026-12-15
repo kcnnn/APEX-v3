@@ -1,5 +1,9 @@
 const INSPECTION_STORE_KEY = 'apex_inspection_record_v1';
 const pendingInspectionSaves = new Set();
+// Blank stand-ins for a saved record that could not be read. Writing one back
+// would destroy the saved inspection, so writes of these are refused.
+const unreadableRecords = new WeakSet();
+const UNREADABLE_MESSAGE = 'The saved inspection could not be read, so this change was not saved. Your stored data has been left untouched.';
 const ASSET_TIMEOUT_MS = 10000;
 // Keep the original capture ID so existing eave photos and their notes stay linked.
 const roofEave = Object.freeze({ id: 'roof-eaves', label: 'Roof - Eave', section: 'Roof edge' });
@@ -230,11 +234,17 @@ function cleanSavedSpeech(note, following) {
 }
 
 function readInspectionRecord() {
+    let stored = null;
     try {
-        const record = JSON.parse(localStorage.getItem(INSPECTION_STORE_KEY)) || {
+        stored = localStorage.getItem(INSPECTION_STORE_KEY);
+        const record = JSON.parse(stored) || {
             startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {}
         };
-        if (!record.id) { record.id = inspectionId(); localStorage.setItem(INSPECTION_STORE_KEY, JSON.stringify(record)); }
+        if (!record.id) {
+            record.id = inspectionId();
+            // A full device must not make an otherwise good record unreadable.
+            try { localStorage.setItem(INSPECTION_STORE_KEY, JSON.stringify(record)); } catch { /* The next write reports it. */ }
+        }
         record.observations ||= {};
         record.sectionStates ||= {};
         // Rename presentation metadata, not IDs or IndexedDB keys referenced by notes.
@@ -318,8 +328,13 @@ function readInspectionRecord() {
             photo.label=[prefix,chimneyPrefix,testPrefix,title || (testPrefix ? '' : 'Detail photo')].filter(Boolean).join(' · ');
         }
         return record;
-    } catch {
-        return { id: inspectionId(), startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {}, observations: {}, sectionStates: {} };
+    } catch (error) {
+        const blank = { id: inspectionId(), startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {}, observations: {}, sectionStates: {} };
+        if (stored !== null) {
+            console.error('Saved inspection could not be read.', error);
+            unreadableRecords.add(blank);
+        }
+        return blank;
     }
 }
 
@@ -416,6 +431,10 @@ function readCaptionedRecord() {
 }
 
 function writeInspectionRecord(record) {
+    if (unreadableRecords.has(record)) {
+        window.dispatchEvent(new CustomEvent('inspection-save-error', { detail: UNREADABLE_MESSAGE }));
+        throw new Error(UNREADABLE_MESSAGE);
+    }
     record.updatedAt = new Date().toISOString();
     try { localStorage.setItem(INSPECTION_STORE_KEY, JSON.stringify(record)); }
     catch (error) {
@@ -461,6 +480,24 @@ window.InspectionStore = {
     startNew() {
         writeInspectionRecord({ startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {} });
     },
+    // Replace the active inspection, keeping the previous one on this device.
+    async replaceInspection() {
+        const current = readInspectionRecord();
+        const fresh = { id: inspectionId(), startedAt: new Date().toISOString(), photos: {}, absences: {}, notes: {}, observations: {}, sectionStates: {} };
+        if (unreadableRecords.has(current)) {
+            // Keep the raw text for manual recovery before it is replaced.
+            await originalTransaction(`recovery:unreadable:${fresh.id}`, localStorage.getItem(INSPECTION_STORE_KEY));
+            writeInspectionRecord(fresh);
+            return;
+        }
+        const hasWork = [current.photos, current.observations, current.absences, current.notes, current.property, current.deletedItems]
+            .some(value => Object.keys(value || {}).length);
+        if (hasWork) return this.activateRestoredRecord(fresh, [], JSON.stringify(current));
+        // Replacing an empty record must not drop the way back to earlier work.
+        if (current.restoreRecoveryKey) fresh.restoreRecoveryKey = current.restoreRecoveryKey;
+        writeInspectionRecord(fresh);
+    },
+    isUnreadable: () => unreadableRecords.has(readInspectionRecord()),
     get: readCaptionedRecord,
     getForBackup: readInspectionRecord,
     roofEave,
