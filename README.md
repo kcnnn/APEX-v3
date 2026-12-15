@@ -1,6 +1,6 @@
-# APEX field inspections
+# APEX-v3
 
-[Open Apex](https://kcnnn.github.io/APEXv2/) · [Field capture](https://kcnnn.github.io/APEXv2/inspection-capture.html) · [Backup and restore](INSPECTION-BACKUP.md)
+[Run v3 locally](#local-development) · [Backup and restore](INSPECTION-BACKUP.md) · [Live APEX v2](https://kcnnn.github.io/APEXv2/) · [Field capture in v2](https://kcnnn.github.io/APEXv2/inspection-capture.html)
 
 Apex helps adjusters photograph a loss and dictate observations. It organizes photos and notes by section for review and export.
 
